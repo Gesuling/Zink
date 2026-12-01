@@ -28,7 +28,7 @@ class WallpaperDownloadQualityInstrumentedTest {
             assertEquals(WallpaperDownloadQuality.FHD_1080P, selectedQuality)
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeResource(context.resources, R.drawable.wp_cherry_blossom, bounds)
+            BitmapFactory.decodeResource(context.resources, R.drawable.preview_home_template, bounds)
             val expectedDimensions = wallpaperDownloadDimensions(
                 bounds.outWidth,
                 bounds.outHeight,
@@ -37,7 +37,7 @@ class WallpaperDownloadQualityInstrumentedTest {
 
             val processedBitmap = decodeWallpaperForDownload(
                 context,
-                R.drawable.wp_cherry_blossom,
+                R.drawable.preview_home_template,
                 selectedQuality
             ) ?: error("Wallpaper decoding returned null")
             try {

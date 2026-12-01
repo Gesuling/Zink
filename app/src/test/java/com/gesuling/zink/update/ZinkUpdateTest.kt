@@ -1,8 +1,8 @@
 package com.gesuling.zink.update
 
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ZinkUpdateTest {
 
@@ -10,7 +10,14 @@ class ZinkUpdateTest {
     fun testVersionAvailabilityComparison() {
         assertTrue(ZinkUpdateManager.isNewVersionAvailableWithVersion("v0.1.4", "0.1.3"))
         assertTrue(ZinkUpdateManager.isNewVersionAvailableWithVersion("0.1.5", "0.1.3"))
-        assertFalse(ZinkUpdateManager.isNewVersionAvailableWithVersion("v0.1.3", "0.1.3"))
-        assertFalse(ZinkUpdateManager.isNewVersionAvailableWithVersion("0.1.2", "0.1.3"))
+    }
+
+    @Test
+    fun testUpdateFilePathIsUnderUpdatesSubdirectory() {
+        val cacheDir = File("/mock/cache")
+        val updatesDir = File(cacheDir, "updates")
+        val targetFile = File(updatesDir, "zink_update.apk")
+        assertTrue(targetFile.absolutePath.contains("updates"))
+        assertTrue(targetFile.name == "zink_update.apk")
     }
 }

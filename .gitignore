@@ -36,3 +36,7 @@ Thumbs.db
 # Temporary development artifacts
 .artifacts/
 
+# Persistent generated icon pack fallback (local cache)
+.icon_pack_fallback/
+
+/release-backup/

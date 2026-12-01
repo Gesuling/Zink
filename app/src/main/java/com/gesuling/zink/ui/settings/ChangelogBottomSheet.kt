@@ -20,14 +20,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.gesuling.zink.update.ZinkUpdateManager
 import com.gesuling.zink.ui.anim.pressScale
 import com.gesuling.zink.ui.theme.LocalZinkColors
 
 private val Silver = Color(0xFFE0E0E0)
 private val Muted = Color(0xFF888888)
-
-// Structured metadata: update LATEST_PUBLISHED_VERSION upon official publication of v0.1.4
-const val LATEST_PUBLISHED_VERSION = "0.1.4"
 
 fun compareVersions(v1: String, v2: String): Int {
     val parts1 = v1.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
@@ -38,10 +37,6 @@ fun compareVersions(v1: String, v2: String): Int {
         if (p1 != p2) return p1.compareTo(p2)
     }
     return 0
-}
-
-fun isReleasePublished(version: String): Boolean {
-    return compareVersions(version, LATEST_PUBLISHED_VERSION) <= 0
 }
 
 data class ReleaseInfo(
@@ -57,122 +52,64 @@ data class ReleaseSection(
     val bullets: List<String>
 )
 
-val zinkReleaseHistory = listOf(
-    ReleaseInfo(
-        version = "v0.1.4",
-        date = "23 November 2026",
-        isLatest = true,
-        summary = "What's New v0.1.4: Automatic updates, NDot 55/57 fonts, AMOLED/Gray modes, Xiaomi System Launcher, and Settings UI refinements.",
-        sections = listOf(
-            ReleaseSection(
-                title = "Added",
-                bullets = listOf(
-                    "Automatic app updates and notifications.",
-                    "NDOT 55 and NDOT 57 font options.",
-                    "AMOLED Black and Gray Mode.",
-                    "Xiaomi HyperOS System Launcher support.",
-                    "Expanded launcher support to 15 launchers."
-                )
-            ),
-            ReleaseSection(
-                title = "Improved",
-                bullets = listOf(
-                    "Refined Home, Requests, and Settings UI.",
-                    "Improved typography and layout consistency.",
-                    "Updated launcher compatibility and verification details.",
-                    "Refined launcher-specific intent instructions.",
-                    "Improved icon cache management."
-                )
-            ),
-            ReleaseSection(
-                title = "Fixed",
-                bullets = listOf(
-                    "Status bar icon contrast and appearance.",
-                    "Xiaomi launcher icon loading.",
-                    "Incorrect Samsung and Pixel intent instructions appearing under other launchers.",
-                    "Obsolete update testing elements."
-                )
-            )
-        )
-    ),
-    ReleaseInfo(
-        version = "v0.1.3",
-        date = "23 November 2026",
-        isLatest = false,
-        summary = "Apply tab UI enhancements, robust system launcher icon resolution, interactive confidence status filters, and sort options.",
-        sections = listOf(
-            ReleaseSection(
-                title = "Apply Tab Enhancements",
-                bullets = listOf(
-                    "Robust package and activity icon resolution in LauncherAppIcon ensuring consistent icon rendering across Xiaomi, Nothing, and other OEM devices.",
-                    "Interactive and clickable Official, Community, and Unverified confidence status filter badges.",
-                    "Fully functional Sort By control supporting Default, Alphabetical (A–Z), Compatibility, and Availability sorting options."
-                )
-            )
-        )
-    ),
-    ReleaseInfo(
-        version = "v0.1.2",
-        date = "22 November 2026",
-        isLatest = false,
-        summary = "Launcher registry refactoring, UI polish, and back navigation enhancements.",
-        sections = listOf(
-            ReleaseSection(
-                title = "Launcher Improvements",
-                bullets = listOf(
-                    "Separated Original Apex and AirBorne ApexLauncher identities with correct package IDs and source verification.",
-                    "Replaced incorrect Apex icon artwork with authentic app icons.",
-                    "Improved launcher availability labels, including explicit Delisted status."
-                )
-            ),
-            ReleaseSection(
-                title = "UI & Toolbar Polish",
-                bullets = listOf(
-                    "Simplified launcher setup destination instructions and removed redundant labels.",
-                    "Standardized page headers, title positioning, and status bar padding across all screens.",
-                    "Aligned Home Settings gear and Settings Back button on the exact same horizontal toolbar line."
-                )
-            ),
-            ReleaseSection(
-                title = "Navigation Improvements",
-                bullets = listOf(
-                    "Added swipe-down dismissal for launcher information sheets.",
-                    "Improved system Back navigation across ZINK tabs.",
-                    "Back navigation now correctly returns to ZINK Home before exiting."
-                )
-            )
-        )
-    ),
-    ReleaseInfo(
-        version = "v0.1.1",
-        date = "21 November 2026",
-        isLatest = false,
-        summary = "Initial public release of ZINK featuring a refined dark glassOS aesthetic.",
-        sections = listOf(
-            ReleaseSection(
-                title = "Core Features",
-                bullets = listOf(
-                    "Graphite/black surfaces and Pure AMOLED Black display mode.",
-                    "84 curated silver-dark custom icons with category filtering and search.",
-                    "43 dark visual wallpapers with favorites persistence, preview zoom/pan, download, and Home/Lock application."
-                )
-            ),
-            ReleaseSection(
-                title = "Launcher Compatibility",
-                bullets = listOf(
-                    "Curated setup guides and compatibility for 15 major launchers."
-                )
-            ),
-            ReleaseSection(
-                title = "Icon Requests",
-                bullets = listOf(
-                    "Built-in request composer supporting installed unthemed apps, themed catalog selection, and manual entries."
-                )
-            )
-        )
-    )
-)
+private fun parseReleaseSections(body: String): Pair<String, List<ReleaseSection>> {
+    val summaryLines = mutableListOf<String>()
+    val sections = mutableListOf<ReleaseSection>()
+    var currentTitle: String? = null
+    var currentBullets = mutableListOf<String>()
 
+    fun finishSection() {
+        val title = currentTitle ?: return
+        if (currentBullets.isNotEmpty()) {
+            sections.add(ReleaseSection(title, currentBullets.toList()))
+        }
+        currentBullets = mutableListOf()
+    }
+
+    body.lines().forEach { rawLine ->
+        val line = rawLine.trim()
+
+        when {
+            line.isBlank() -> Unit
+
+            line.startsWith("### ") -> {
+                finishSection()
+                currentTitle = line.removePrefix("### ").trim()
+            }
+
+            line.startsWith("## ") || line.startsWith("# ") -> Unit
+
+            line.startsWith("- ") || line.startsWith("* ") -> {
+                if (currentTitle == null) {
+                    currentTitle = "Updates"
+                }
+                currentBullets.add(line.drop(2).trim())
+            }
+
+            currentTitle == null -> summaryLines.add(line)
+        }
+    }
+
+    finishSection()
+
+    val summary = summaryLines.joinToString(" ").ifBlank {
+        "Release updates and improvements."
+    }
+
+    return summary to sections
+}
+
+private fun formatReleaseDate(publishedAt: String): String {
+    return runCatching {
+        val date = java.time.LocalDate.parse(publishedAt.take(10))
+        date.format(
+            java.time.format.DateTimeFormatter.ofPattern(
+                "d MMMM yyyy",
+                java.util.Locale.getDefault()
+            )
+        )
+    }.getOrDefault("Date unavailable")
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChangelogBottomSheet(
@@ -181,6 +118,30 @@ fun ChangelogBottomSheet(
     val colors = LocalZinkColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val expandedVersions = remember { mutableStateOf(emptySet<String>()) }
+    val context = LocalContext.current
+    var releases by remember { mutableStateOf(emptyList<ReleaseInfo>()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var refreshToken by remember { mutableStateOf(0) }
+
+    LaunchedEffect(refreshToken) {
+        isLoading = true
+
+        val history = ZinkUpdateManager.fetchReleaseHistory(context)
+
+        releases = history.mapIndexed { index, item ->
+            val (summary, sections) = parseReleaseSections(item.body)
+
+            ReleaseInfo(
+                version = item.tagName,
+                date = formatReleaseDate(item.publishedAt),
+                isLatest = index == 0,
+                summary = summary,
+                sections = sections
+            )
+        }
+
+        isLoading = false
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -242,20 +203,67 @@ fun ChangelogBottomSheet(
 
             Spacer(Modifier.height(24.dp))
 
-            zinkReleaseHistory.forEach { release ->
-                val isExpanded = expandedVersions.value.contains(release.version)
-                ReleaseCard(
-                    release = release,
-                    isExpanded = isExpanded,
-                    onToggle = {
-                        expandedVersions.value = if (isExpanded) {
-                            expandedVersions.value - release.version
-                        } else {
-                            expandedVersions.value + release.version
+            when {
+                isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = Silver,
+                            strokeWidth = 2.dp
+                        )
+                    }
+                }
+
+                releases.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Release history unavailable",
+                            color = Silver,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Check your connection and try again.",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { refreshToken++ }) {
+                            Text("RETRY", color = Silver)
                         }
                     }
-                )
-                Spacer(Modifier.height(14.dp))
+                }
+
+                else -> {
+                    releases.forEach { release ->
+                        val isExpanded =
+                            expandedVersions.value.contains(release.version)
+
+                        ReleaseCard(
+                            release = release,
+                            isExpanded = isExpanded,
+                            onToggle = {
+                                expandedVersions.value =
+                                    if (isExpanded) {
+                                        expandedVersions.value - release.version
+                                    } else {
+                                        expandedVersions.value + release.version
+                                    }
+                            }
+                        )
+                        Spacer(Modifier.height(14.dp))
+                    }
+                }
             }
 
             Spacer(Modifier.height(32.dp))
@@ -270,12 +278,7 @@ fun ReleaseCard(
     onToggle: () -> Unit
 ) {
     val colors = LocalZinkColors.current
-    val isPublished = isReleasePublished(release.version)
-    val dateDisplay = if (isPublished) {
-        "Released · ${release.date}"
-    } else {
-        "Planned Release · ${release.date}"
-    }
+    val dateDisplay = "Released \u00B7 ${release.date}"
 
     Column(
         modifier = Modifier

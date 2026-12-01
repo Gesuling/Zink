@@ -1,0 +1,2 @@
+﻿<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/zink_ic_*,@drawable/wp_*,@drawable/thumb_*" />

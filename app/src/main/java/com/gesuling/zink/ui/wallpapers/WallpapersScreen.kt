@@ -1,39 +1,52 @@
 package com.gesuling.zink.ui.wallpapers
 
+import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.net.Uri
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.LruCache
 import android.widget.Toast
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.gesuling.zink.ui.components.ZinkImageLoader
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Wallpaper
@@ -42,9 +55,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,33 +73,280 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.gesuling.zink.R
 import com.gesuling.zink.ui.anim.glowingBorderOnPress
 import com.gesuling.zink.ui.anim.pressScale
+import com.gesuling.zink.ui.settings.SingleToastManager
+import com.gesuling.zink.ui.theme.LocalZinkColors
 import com.gesuling.zink.ui.components.ZinkPageHeader
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.System
+import java.util.HashSet
+import kotlin.Pair
+import kotlin.math.abs
 import kotlin.math.roundToInt
-
-import com.gesuling.zink.ui.theme.LocalZinkColors
+import kotlin.math.sign
 
 private val Silver = Color(0xFFE0E0E0)
 private val Muted = Color(0xFF888888)
 
+enum class WallpaperDownloadQuality(val label: String, val maxWidth: Int?, val maxHeight: Int?) {
+    ORIGINAL("4K Original", null, null),
+    FHD_1080P("1080p FHD", 1080, 1920)
+}
+
+object WallpaperQualityPreferences {
+    private const val PREFS = "zink_wallpaper_prefs"
+    private const val KEY_DOWNLOAD_QUALITY = "download_quality"
+
+    fun get(context: Context): WallpaperDownloadQuality {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DOWNLOAD_QUALITY, WallpaperDownloadQuality.ORIGINAL.name)
+        return try {
+            WallpaperDownloadQuality.valueOf(raw ?: WallpaperDownloadQuality.ORIGINAL.name)
+        } catch (_: Exception) {
+            WallpaperDownloadQuality.ORIGINAL
+        }
+    }
+
+    fun set(context: Context, quality: WallpaperDownloadQuality) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DOWNLOAD_QUALITY, quality.name)
+            .apply()
+    }
+}
+
+object WallpaperBitmapCache {
+    private val memoryCache = android.util.LruCache<Int, Bitmap>(12)
+
+    fun get(resId: Int): Bitmap? = memoryCache.get(resId)
+
+    fun put(resId: Int, bitmap: Bitmap) {
+        memoryCache.put(resId, bitmap)
+    }
+
+    fun clear(): Long {
+        var clearedBytes = 0L
+        val snapshot = memoryCache.snapshot()
+        for (entry in snapshot.entries) {
+            val bitmap = entry.value
+            if (bitmap != null && !bitmap.isRecycled) {
+                clearedBytes += bitmap.byteCount.toLong()
+            }
+        }
+        memoryCache.evictAll()
+        return clearedBytes
+    }
+}
+
+fun wallpaperDownloadDimensions(width: Int, height: Int, quality: WallpaperDownloadQuality): Pair<Int, Int> {
+    if (width <= 0 || height <= 0) throw java.lang.IllegalArgumentException("Invalid dimensions")
+    if (quality == WallpaperDownloadQuality.ORIGINAL) return Pair(width, height)
+
+    val targetMaxW = quality.maxWidth ?: width
+    val targetMaxH = quality.maxHeight ?: height
+    val isLandscape = width > height
+    val boundW = if (isLandscape) targetMaxH else targetMaxW
+    val boundH = if (isLandscape) targetMaxW else targetMaxH
+
+    if (width <= boundW && height <= boundH) return Pair(width, height)
+
+    val scale = Math.min(boundW.toFloat() / width, boundH.toFloat() / height)
+    val finalW = (width * scale).roundToInt().coerceAtLeast(1)
+    val finalH = (height * scale).roundToInt().coerceAtLeast(1)
+    return Pair(finalW, finalH)
+}
+
+data class RestoredWallpaperFavorites(val availableIds: Set<Int>, val unavailableIds: Set<String>)
+
+fun restoreWallpaperFavoriteIds(storedIds: Set<String>?, availableIds: Set<Int>): RestoredWallpaperFavorites {
+    if (storedIds == null) return RestoredWallpaperFavorites(emptySet(), emptySet())
+    val available = mutableSetOf<Int>()
+    val unavailable = mutableSetOf<String>()
+    for (idStr in storedIds) {
+        val intId = idStr.toIntOrNull()
+        if (intId != null && intId in availableIds) {
+            available.add(intId)
+        } else {
+            unavailable.add(idStr)
+        }
+    }
+    return RestoredWallpaperFavorites(available, unavailable)
+}
+
+fun String.toIntOrNull(): Int? {
+    return try {
+        Integer.parseInt(this)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun encodeWallpaperFavoriteIds(availableIds: Set<Int>, unavailableIds: Set<String>): Set<String> {
+    val result = HashSet<String>()
+    for (id in availableIds) result.add(id.toString())
+    result.addAll(unavailableIds)
+    return result
+}
+
+const val DEFAULT_HEADER_ARTWORK_ID = "Frieren"
+
+fun resolveHeaderArtworkId(savedId: String?): String {
+    if (savedId == null || savedId.length == 0) return DEFAULT_HEADER_ARTWORK_ID
+    val trimmed = savedId.trim()
+    val valid = listOf("Frieren", "Obsidian", "Nocturne")
+    return if (trimmed in valid) trimmed else DEFAULT_HEADER_ARTWORK_ID
+}
+
+fun decodeWallpaperBitmap(context: Context, wallpaper: WallpaperItem): Bitmap? {
+    // 1. Try local persistent internal storage
+    val localBitmap = WallpaperStorageManager.decodeLocalFullResBitmap(context, wallpaper.id)
+    if (localBitmap != null) {
+        ZinkLog.d("ZinkDecode", "Decoded local full-res bitmap for wallpaper ${wallpaper.id}")
+        return localBitmap
+    }
+
+    // 2. Try Coil ImageLoader for remote URL
+    if (wallpaper.fullUrl.length > 0) {
+        try {
+            ZinkLog.d("ZinkDecode", "Downloading/decoding full-res URL for wallpaper ${wallpaper.id}: ${wallpaper.fullUrl}")
+            val loader = ZinkImageLoader.get(context)
+            val request = ImageRequest.Builder(context)
+                .data(wallpaper.fullUrl)
+                .allowHardware(false)
+                .build()
+            val result = kotlinx.coroutines.runBlocking { loader.execute(request) }
+            val drawable = (result as? coil.request.SuccessResult)?.drawable
+            if (drawable is BitmapDrawable) {
+                val bitmap = drawable.bitmap
+                kotlinx.coroutines.runBlocking {
+                    WallpaperStorageManager.saveFullResLocally(context, wallpaper.id, bitmap)
+                }
+                ZinkLog.d("ZinkDecode", "Successfully decoded and saved full-res bitmap for wallpaper ${wallpaper.id}")
+                return bitmap
+            }
+        } catch (e: Exception) {
+            ZinkLog.e("ZinkDecode", "Failed to decode remote full-res image for wallpaper ${wallpaper.id}: ${e.localizedMessage}", e)
+        }
+    }
+
+    // 3. Fallback to bundled resource if present
+    if (wallpaper.fullResId != 0) {
+        try {
+            val options = BitmapFactory.Options().apply {
+                inScaled = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeResource(context.resources, wallpaper.fullResId, options)
+            if (decoded != null) {
+                kotlinx.coroutines.runBlocking {
+                    WallpaperStorageManager.saveFullResLocally(context, wallpaper.id, decoded)
+                }
+                return decoded
+            }
+        } catch (_: Exception) {}
+    }
+
+    return null
+}
+
+fun decodeWallpaperForDownload(
+    context: Context,
+    wallpaper: WallpaperItem,
+    quality: WallpaperDownloadQuality
+): Bitmap? {
+    val rawBitmap = decodeWallpaperBitmap(context, wallpaper) ?: return null
+    val w = rawBitmap.width
+    val h = rawBitmap.height
+    val (scaledW, scaledH) = wallpaperDownloadDimensions(w, h, quality)
+
+    if (quality == WallpaperDownloadQuality.ORIGINAL) {
+        return rawBitmap.copy(Bitmap.Config.ARGB_8888, true)
+    }
+
+    return Bitmap.createScaledBitmap(rawBitmap, scaledW, scaledH, true)
+}
+
+fun decodeWallpaperForDownload(context: Context, resId: Int, quality: WallpaperDownloadQuality): Bitmap? {
+    val sample = sampleWallpapers.find { it.fullResId == resId }
+    if (sample != null) return decodeWallpaperForDownload(context, sample, quality)
+
+    val (w, h) = run {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(context.resources, resId, options)
+        Pair(options.outWidth, options.outHeight)
+    }
+    val (scaledW, scaledH) = wallpaperDownloadDimensions(w, h, quality)
+
+    if (quality == WallpaperDownloadQuality.ORIGINAL) {
+        val options = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeResource(context.resources, resId, options)
+    }
+
+    val srcW = w
+    val srcH = h
+    if (srcW <= 0 || srcH <= 0) return null
+
+    val targetMaxW = quality.maxWidth ?: srcW
+    val targetMaxH = quality.maxHeight ?: srcH
+
+    var sampleSize = 1
+    while ((srcW / sampleSize) > targetMaxW * 1.5 || (srcH / sampleSize) > targetMaxH * 1.5) {
+        sampleSize *= 2
+    }
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+
+    val sampledBitmap = BitmapFactory.decodeResource(context.resources, resId, decodeOptions) ?: return null
+    val currentW = sampledBitmap.width
+    val currentH = sampledBitmap.height
+
+    if (currentW <= scaledW && currentH <= scaledH) {
+        return sampledBitmap
+    }
+
+    val scaledBitmap = Bitmap.createScaledBitmap(sampledBitmap, scaledW, scaledH, true)
+    if (scaledBitmap != sampledBitmap) {
+        sampledBitmap.recycle()
+    }
+    return scaledBitmap
+}
+
+enum class WallpaperFitMode {
+    FIT, ORIGINAL, FILL
+}
+
+enum class WallpaperTarget {
+    HOME, LOCK, BOTH
+}
+
 data class WallpaperItem(
     val id: Int,
-    val title: String,
-    val category: String,
-    val fullResId: Int,
-    val thumbResId: Int
+    val fullResId: Int = 0,
+    val thumbResId: Int = 0,
+    val name: String = "",
+    val thumbUrl: String = "",
+    val fullUrl: String = ""
 )
 
 internal fun filterWallpaperItems(
@@ -90,274 +356,49 @@ internal fun filterWallpaperItems(
 ): List<WallpaperItem> =
     if (favoritesOnly) wallpapers.filter { it.id in favoriteIds } else wallpapers
 
-enum class WallpaperDownloadQuality(val label: String, val maxWidth: Int?, val maxHeight: Int?) {
-    ORIGINAL("4K Original", null, null),
-    FHD_1080P("FHD 1080p", 1920, 1080)
-}
-
-object WallpaperQualityPreferences {
-    private const val PREFS_NAME = "zink_wallpaper_prefs"
-    private const val KEY_DOWNLOAD_QUALITY = "download_quality"
-
-    fun get(context: Context): WallpaperDownloadQuality {
-        val savedValue = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_DOWNLOAD_QUALITY, WallpaperDownloadQuality.ORIGINAL.name)
-        return WallpaperDownloadQuality.entries.firstOrNull { it.name == savedValue }
-            ?: WallpaperDownloadQuality.ORIGINAL
-    }
-
-    fun set(context: Context, quality: WallpaperDownloadQuality) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_DOWNLOAD_QUALITY, quality.name)
-            .apply()
-    }
-}
-
-internal fun wallpaperDownloadDimensions(
-    width: Int,
-    height: Int,
-    quality: WallpaperDownloadQuality
-): Pair<Int, Int> {
-    require(width > 0 && height > 0) { "Bitmap dimensions must be positive" }
-    val qualityWidth = quality.maxWidth ?: return width to height
-    val qualityHeight = quality.maxHeight ?: return width to height
-    val (maxWidth, maxHeight) = if (width >= height) {
-        qualityWidth to qualityHeight
-    } else {
-        qualityHeight to qualityWidth
-    }
-    val scale = minOf(1f, maxWidth.toFloat() / width, maxHeight.toFloat() / height)
-    return (width * scale).roundToInt().coerceAtLeast(1) to
-            (height * scale).roundToInt().coerceAtLeast(1)
-}
-
-internal fun decodeWallpaperForDownload(
-    context: Context,
-    resId: Int,
-    quality: WallpaperDownloadQuality
-): Bitmap? {
-    if (quality == WallpaperDownloadQuality.ORIGINAL) {
-        return BitmapFactory.decodeResource(context.resources, resId)
-    }
-
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeResource(context.resources, resId, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    val (targetWidth, targetHeight) =
-        wallpaperDownloadDimensions(bounds.outWidth, bounds.outHeight, quality)
-
-    var sampleSize = 1
-    while (
-        bounds.outWidth / (sampleSize * 2) >= targetWidth &&
-        bounds.outHeight / (sampleSize * 2) >= targetHeight
-    ) {
-        sampleSize *= 2
-    }
-
-    val decoded = BitmapFactory.decodeResource(
-        context.resources,
-        resId,
-        BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    ) ?: return null
-
-    if (decoded.width == targetWidth && decoded.height == targetHeight) return decoded
-
-    return Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true).also {
-        decoded.recycle()
-    }
-}
-
-enum class WallpaperTarget {
-    HOME, LOCK, BOTH
-}
-
-enum class WallpaperFitMode {
-    FIT, ORIGINAL, FILL
-}
-
-internal data class RestoredWallpaperFavorites(
-    val availableIds: Set<Int>,
-    val unavailableIds: Set<String>
-)
-
-internal fun restoreWallpaperFavoriteIds(
-    storedIds: Set<String>?,
-    availableIds: Set<Int>
-): RestoredWallpaperFavorites {
-    val favorites = mutableSetOf<Int>()
-    val unavailable = mutableSetOf<String>()
-
-    storedIds.orEmpty().forEach { storedId ->
-        val id = storedId.toIntOrNull()
-        if (id != null && id in availableIds) {
-            favorites += id
-        } else {
-            unavailable += storedId
-        }
-    }
-
-    return RestoredWallpaperFavorites(favorites, unavailable)
-}
-
-internal fun encodeWallpaperFavoriteIds(
-    favoriteIds: Set<Int>,
-    unavailableIds: Set<String>
-): Set<String> = unavailableIds + favoriteIds.map(Int::toString)
-
-// SharedPreferences-backed state shared by Home and Wallpapers.
-object FavouritesManager {
-    private const val PREFS_NAME = "zink_wallpaper_favorites"
-    private const val KEY_FAVORITE_IDS = "favorite_ids"
-    private var unavailableSavedIds: Set<String> = emptySet()
-
-    val favoritedIds = mutableStateSetOf<Int>()
-
-    fun restore(context: Context, availableIds: Set<Int>) {
-        val storedIds = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getStringSet(KEY_FAVORITE_IDS, emptySet())
-            ?.toSet()
-        val restored = restoreWallpaperFavoriteIds(storedIds, availableIds)
-        unavailableSavedIds = restored.unavailableIds
-        favoritedIds.clear()
-        favoritedIds.addAll(restored.availableIds)
-    }
-
-    fun isFavorite(id: Int): Boolean = favoritedIds.contains(id)
-
-    fun toggleFavorite(context: Context, id: Int, availableIds: Set<Int>) {
-        if (id !in availableIds) return
-        if (favoritedIds.contains(id)) {
-            favoritedIds.remove(id)
-        } else {
-            favoritedIds.add(id)
-        }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putStringSet(
-                KEY_FAVORITE_IDS,
-                encodeWallpaperFavoriteIds(favoritedIds.toSet(), unavailableSavedIds)
-            )
-            .apply()
-    }
-}
-
-// Global Memory Bitmap Cache for 60 FPS scrolling without GC thrashing
-object WallpaperBitmapCache {
-    private val maxMemory = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-    private val cacheSize = maxMemory / 8
-    private val memoryCache = object : LruCache<Int, Bitmap>(cacheSize) {
-        override fun sizeOf(key: Int, bitmap: Bitmap): Int {
-            return bitmap.byteCount / 1024
-        }
-    }
-
-    fun get(resId: Int): Bitmap? = memoryCache.get(resId)
-
-    fun put(resId: Int, bitmap: Bitmap) {
-        if (get(resId) == null) {
-            memoryCache.put(resId, bitmap)
-        }
-    }
-
-    fun clear(): Long {
-        val sizeInKb = memoryCache.size()
-        memoryCache.evictAll()
-        return sizeInKb.toLong() * 1024L
-    }
-}
-
 val sampleWallpapers = listOf(
-    WallpaperItem(1, "Hakuna Matata", "Sci-Fi", R.drawable.wp_dark_astronaut, R.drawable.thumb_dark_astronaut),
-    WallpaperItem(2, "Gato", "Animals", R.drawable.wp_cat_hiding_dark_eye, R.drawable.thumb_cat_hiding_dark_eye),
-    WallpaperItem(3, "Milkyway", "Space", R.drawable.wp_milky_way_galaxy, R.drawable.thumb_milky_way_galaxy),
-    WallpaperItem(4, "Lunar Crater", "Space", R.drawable.wp_lunar_moon_crater, R.drawable.thumb_lunar_moon_crater),
-    WallpaperItem(5, "IDK what's this", "Wild", R.drawable.wp_black_panther, R.drawable.thumb_black_panther),
-    WallpaperItem(6, "bbnoconnection", "Retro", R.drawable.wp_desert_night_cactus, R.drawable.thumb_desert_night_cactus),
-    WallpaperItem(7, "Ocean Wave", "Nature", R.drawable.wp_ocean_wave_night, R.drawable.thumb_ocean_wave_night),
-    WallpaperItem(8, "Carbon leaves", "Minimal", R.drawable.wp_dark_hooded_figure, R.drawable.thumb_dark_hooded_figure),
-    WallpaperItem(9, "Dont kmp", "Animals", R.drawable.wp_black_cat_eyes, R.drawable.thumb_black_cat_eyes),
-    WallpaperItem(10, "Colorful Coral Reef", "Nature", R.drawable.wp_colorful_coral_reef, R.drawable.thumb_colorful_coral_reef),
-    WallpaperItem(11, "foxu", "Nature", R.drawable.wp_dark_cave_explorer, R.drawable.thumb_dark_cave_explorer),
-    WallpaperItem(12, "light beams", "Nature", R.drawable.wp_forest_light_beams, R.drawable.thumb_forest_light_beams),
-    WallpaperItem(13, "Floating Island", "Fantasy", R.drawable.wp_floating_island, R.drawable.thumb_floating_island),
-    WallpaperItem(14, "Aurora Gradient Sky", "Nature", R.drawable.wp_aurora_gradient_sky, R.drawable.thumb_aurora_gradient_sky),
-    WallpaperItem(15, "Golden Eiffel Tower", "Architecture", R.drawable.wp_golden_eiffel_tower, R.drawable.thumb_golden_eiffel_tower),
-    WallpaperItem(16, "Ferrari", "Landscape", R.drawable.wp_night_mountain_road, R.drawable.thumb_night_mountain_road),
-    WallpaperItem(17, "Snowy Mountain Night", "Landscape", R.drawable.wp_snowy_mountain_night, R.drawable.thumb_snowy_mountain_night),
-    WallpaperItem(18, "I am speed", "Automotive", R.drawable.wp_orange_sports_car, R.drawable.thumb_orange_sports_car),
-    WallpaperItem(19, "very cool", "Abstract", R.drawable.wp_dark_line_abstract, R.drawable.thumb_dark_line_abstract),
-    WallpaperItem(20, "Me and bro", "Tech", R.drawable.wp_camera_lens, R.drawable.thumb_camera_lens),
-    WallpaperItem(21, "weeb", "Minimal", R.drawable.wp_chalk_board_math, R.drawable.thumb_chalk_board_math),
-    WallpaperItem(22, "Bulb", "Tech", R.drawable.wp_keyboard_rgb_glow, R.drawable.thumb_keyboard_rgb_glow),
-    WallpaperItem(23, "Sunflower Dark", "Nature", R.drawable.wp_sunflower_dark, R.drawable.thumb_sunflower_dark),
-    WallpaperItem(24, "Deer Night Forest", "Nature", R.drawable.wp_deer_night_forest, R.drawable.thumb_deer_night_forest),
-    WallpaperItem(25, "Potted Flowers", "Nature", R.drawable.wp_potted_flowers, R.drawable.thumb_potted_flowers),
-    WallpaperItem(26, "Earth Orbit Dark", "Space", R.drawable.wp_earth_from_space_dark, R.drawable.thumb_earth_from_space_dark),
-    WallpaperItem(27, "Earth Orbit Blue", "Space", R.drawable.wp_earth_from_space_blue, R.drawable.thumb_earth_from_space_blue),
-    WallpaperItem(28, "Green Leaf Drops", "Nature", R.drawable.wp_green_leaf_drops, R.drawable.thumb_green_leaf_drops),
-    WallpaperItem(29, "Mario Piranha Plant", "Gaming", R.drawable.wp_mario_piranha_plant, R.drawable.thumb_mario_piranha_plant),
-    WallpaperItem(30, "Monochrome Range", "Landscape", R.drawable.wp_monochrome_mountain_range, R.drawable.thumb_monochrome_mountain_range),
-    WallpaperItem(31, "Earth through Satellite", "Abstract", R.drawable.wp_retro_aperture_landscape, R.drawable.thumb_retro_aperture_landscape),
-    WallpaperItem(32, "Nevermind", "Animals", R.drawable.wp_swimming_cat, R.drawable.thumb_swimming_cat),
-    WallpaperItem(33, "Star Destroyer & X-Wing", "Sci-Fi", R.drawable.wp_star_destroyer_xwing, R.drawable.thumb_star_destroyer_xwing),
-    WallpaperItem(34, "Spider-Man City", "Superheroes", R.drawable.wp_spiderman_city, R.drawable.thumb_spiderman_city),
-    WallpaperItem(35, "Retro Game Boy", "Gaming", R.drawable.wp_retro_gameboy, R.drawable.thumb_retro_gameboy),
-    WallpaperItem(36, "Colored Pencils", "Art", R.drawable.wp_colored_pencils, R.drawable.thumb_colored_pencils),
-    WallpaperItem(37, "Cherry Blossom", "Nature", R.drawable.wp_cherry_blossom, R.drawable.thumb_cherry_blossom),
-    WallpaperItem(38, "Red Corvette Logo", "Automotive", R.drawable.wp_red_corvette, R.drawable.thumb_red_corvette),
-    WallpaperItem(39, "Blue Skyscraper", "Architecture", R.drawable.wp_blue_skyscraper, R.drawable.thumb_blue_skyscraper),
-    WallpaperItem(40, "Nothing Schematic", "Tech", R.drawable.wp_nothing_schematic, R.drawable.thumb_nothing_schematic),
-    WallpaperItem(41, "Geometric Noise", "Abstract", R.drawable.wp_geometric_noise, R.drawable.thumb_geometric_noise),
-    WallpaperItem(42, "Nothing Glyph Tech", "Tech", R.drawable.wp_nothing_tech_glyph, R.drawable.thumb_nothing_tech_glyph),
-    WallpaperItem(43, "White Calla Lily", "Flowers", R.drawable.wp_white_calla_lily, R.drawable.thumb_white_calla_lily)
+    WallpaperItem(1, name = "Dark Astronaut", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_1.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_1.jpeg"),
+    WallpaperItem(2, name = "Cat Hiding Dark Eye", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_2.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_2.jpeg"),
+    WallpaperItem(3, name = "Milky Way Galaxy", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_3.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_3.jpeg"),
+    WallpaperItem(4, name = "Lunar Moon Crater", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_4.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_4.jpeg"),
+    WallpaperItem(5, name = "Black Panther", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_5.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_5.jpeg"),
+    WallpaperItem(6, name = "Desert Night Cactus", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_6.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_6.jpeg"),
+    WallpaperItem(7, name = "Ocean Wave Night", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_7.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_7.jpeg"),
+    WallpaperItem(8, name = "Dark Hooded Figure", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_8.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_8.jpeg"),
+    WallpaperItem(9, name = "Black Cat Eyes", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_9.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_9.jpeg"),
+    WallpaperItem(10, name = "Colorful Coral Reef", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_10.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_10.jpeg"),
+    WallpaperItem(11, name = "Dark Cave Explorer", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_11.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_11.jpg"),
+    WallpaperItem(12, name = "Forest Light Beams", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_12.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_12.jpg"),
+    WallpaperItem(13, name = "Floating Island", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_13.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_13.jpeg"),
+    WallpaperItem(14, name = "Aurora Gradient Sky", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_14.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_14.jpeg"),
+    WallpaperItem(15, name = "Golden Eiffel Tower", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_15.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_15.jpeg"),
+    WallpaperItem(16, name = "Night Mountain Road", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_16.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_16.jpeg"),
+    WallpaperItem(17, name = "Snowy Mountain Night", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_17.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_17.jpeg"),
+    WallpaperItem(18, name = "Orange Sports Car", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_18.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_18.jpeg"),
+    WallpaperItem(19, name = "Dark Line Abstract", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_19.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_19.jpeg"),
+    WallpaperItem(22, name = "Keyboard RGB Glow", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_22.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_22.jpeg"),
+    WallpaperItem(23, name = "Sunflower Dark", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_23.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_23.jpeg"),
+    WallpaperItem(24, name = "Deer Night Forest", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_24.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_24.jpeg"),
+    WallpaperItem(25, name = "Potted Flowers", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_25.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_25.jpeg"),
+    WallpaperItem(26, name = "Earth From Space Dark", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_26.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_26.jpeg"),
+    WallpaperItem(27, name = "Earth From Space Blue", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_27.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_27.jpeg"),
+    WallpaperItem(28, name = "Green Leaf Drops", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_28.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_28.jpeg"),
+    WallpaperItem(29, name = "Mario Piranha Plant", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_29.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_29.jpeg"),
+    WallpaperItem(30, name = "Monochrome Mountain Range", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_30.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_30.jpg"),
+    WallpaperItem(31, name = "Retro Aperture Landscape", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_31.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_31.jpg"),
+    WallpaperItem(32, name = "Swimming Cat", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_32.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_32.jpg"),
+    WallpaperItem(33, name = "Star Destroyer XWing", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_33.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_33.jpg"),
+    WallpaperItem(34, name = "Spiderman City", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_34.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_34.jpg"),
+    WallpaperItem(35, name = "Retro Gameboy", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_35.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_35.webp"),
+    WallpaperItem(36, name = "Colored Pencils", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_36.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_36.webp"),
+    WallpaperItem(37, name = "Cherry Blossom", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_37.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_37.webp"),
+    WallpaperItem(38, name = "Red Corvette", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_38.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_38.webp"),
+    WallpaperItem(39, name = "Blue Skyscraper", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_39.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_39.webp"),
+    WallpaperItem(40, name = "Nothing Schematic", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_40.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_40.png"),
+    WallpaperItem(41, name = "Geometric Noise", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_41.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_41.jpg"),
+    WallpaperItem(42, name = "Nothing Tech Glyph", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_42.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_42.jpg"),
+    WallpaperItem(43, name = "White Calla Lily", thumbUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_43.jpg", fullUrl = "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_43.jpg")
 )
-
-fun renderCustomWallpaperBitmap(
-    context: Context,
-    resId: Int,
-    scale: Float,
-    panOffset: Offset,
-    mode: WallpaperFitMode,
-    targetWidth: Int,
-    targetHeight: Int
-): Bitmap {
-    val srcBitmap = BitmapFactory.decodeResource(context.resources, resId)
-        ?: return Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-
-    val outBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(outBitmap)
-    canvas.drawColor(android.graphics.Color.BLACK)
-
-    val matrix = Matrix()
-    val srcW = srcBitmap.width.toFloat()
-    val srcH = srcBitmap.height.toFloat()
-    val dstW = targetWidth.toFloat()
-    val dstH = targetHeight.toFloat()
-
-    val baseScale = when (mode) {
-        WallpaperFitMode.FIT -> Math.min(dstW / srcW, dstH / srcH)
-        WallpaperFitMode.FILL -> Math.max(dstW / srcW, dstH / srcH)
-        WallpaperFitMode.ORIGINAL -> 1.0f
-    }
-
-    val finalScale = baseScale * scale
-    val dx = (dstW - srcW * finalScale) / 2f + panOffset.x
-    val dy = (dstH - srcH * finalScale) / 2f + panOffset.y
-
-    matrix.postScale(finalScale, finalScale)
-    matrix.postTranslate(dx, dy)
-
-    val paint = Paint().apply {
-        isAntiAlias = true
-        isFilterBitmap = true
-        isDither = true
-    }
-
-    canvas.drawBitmap(srcBitmap, matrix, paint)
-    return outBitmap
-}
 
 object WallpapersStateManager {
     private const val PREFS_NAME = "zink_wallpaper_favorites"
@@ -383,17 +424,516 @@ object WallpapersStateManager {
     }
 }
 
+object FavouritesManager {
+    private const val PREFS_NAME = "zink_wallpaper_favourites"
+    private const val KEY_FAVOURITES = "favourite_ids"
+
+    private val favouriteIds = mutableStateSetOf<Int>()
+    val favoritedIds: Set<Int> get() = favouriteIds
+
+    fun restore(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawSet = prefs.getStringSet(KEY_FAVOURITES, emptySet()) ?: emptySet()
+        favouriteIds.clear()
+        rawSet.mapNotNullTo(favouriteIds) { it.toIntOrNull() }
+    }
+
+    fun isFavorite(id: Int): Boolean = favouriteIds.contains(id)
+
+    fun toggleFavorite(context: Context, id: Int, availableIds: Set<Int>) {
+        if (favouriteIds.contains(id)) {
+            favouriteIds.remove(id)
+        } else {
+            favouriteIds.add(id)
+        }
+        val validFavorites = favouriteIds.intersect(availableIds)
+        val stringSet = validFavorites.mapTo(HashSet()) { it.toString() }
+
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_FAVOURITES, stringSet)
+            .apply()
+    }
+
+    fun getFavoritesList(allWallpapers: List<WallpaperItem>): List<WallpaperItem> {
+        return allWallpapers.filter { favouriteIds.contains(it.id) }
+    }
+}
+
+fun renderCustomWallpaperBitmap(
+    context: Context,
+    wallpaper: WallpaperItem,
+    scale: Float,
+    panOffset: Offset,
+    mode: WallpaperFitMode,
+    targetWidth: Int,
+    targetHeight: Int,
+    screenWidth: Int = targetWidth,
+    screenHeight: Int = targetHeight
+): Bitmap {
+    val cached = WallpaperBitmapCache.get(wallpaper.id)
+    val srcBitmap = if (cached != null && !cached.isRecycled) {
+        cached
+    } else {
+        val decoded = decodeWallpaperBitmap(context, wallpaper)
+            ?: throw IllegalStateException("Failed to decode wallpaper bitmap")
+        WallpaperBitmapCache.put(wallpaper.id, decoded)
+        decoded
+    }
+
+    val srcW = srcBitmap.width.toFloat()
+    val srcH = srcBitmap.height.toFloat()
+    val screenW = screenWidth.toFloat()
+    val screenH = screenHeight.toFloat()
+    val dstW = targetWidth.toFloat()
+    val dstH = targetHeight.toFloat()
+
+    val fillScale = Math.max(dstW / srcW, dstH / srcH)
+
+    val baseScale = when (mode) {
+        WallpaperFitMode.FIT -> Math.min(screenW / srcW, screenH / srcH)
+        WallpaperFitMode.FILL -> fillScale
+        WallpaperFitMode.ORIGINAL -> 1.0f
+    }
+
+    val totalScale = if (mode == WallpaperFitMode.FILL) {
+        Math.max(baseScale * scale, fillScale)
+    } else {
+        baseScale * scale
+    }
+
+    val scaledW = srcW * totalScale
+    val scaledH = srcH * totalScale
+
+    val baseCenterX = dstW / 2f
+    val baseCenterY = dstH / 2f
+
+    val desiredLeft = (baseCenterX - scaledW / 2f) + panOffset.x
+    val desiredTop = (baseCenterY - scaledH / 2f) + panOffset.y
+
+    val drawLeft = if (mode == WallpaperFitMode.FILL) {
+        desiredLeft.coerceIn(dstW - scaledW, 0f)
+    } else {
+        desiredLeft
+    }
+
+    val drawTop = if (mode == WallpaperFitMode.FILL) {
+        desiredTop.coerceIn(dstH - scaledH, 0f)
+    } else {
+        desiredTop
+    }
+
+    val outputBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(outputBitmap)
+    canvas.drawColor(android.graphics.Color.BLACK)
+
+    val matrix = Matrix()
+    matrix.postScale(totalScale, totalScale)
+    matrix.postTranslate(drawLeft, drawTop)
+
+    val paint = Paint().apply {
+        isAntiAlias = true
+        isFilterBitmap = true
+    }
+
+    canvas.drawBitmap(srcBitmap, matrix, paint)
+    return outputBitmap
+}
+
+fun renderCustomWallpaperBitmap(
+    context: Context,
+    resId: Int,
+    scale: Float,
+    panOffset: Offset,
+    mode: WallpaperFitMode,
+    targetWidth: Int,
+    targetHeight: Int,
+    screenWidth: Int = targetWidth,
+    screenHeight: Int = targetHeight
+): Bitmap {
+    val cached = WallpaperBitmapCache.get(resId)
+    val srcBitmap = if (cached != null && !cached.isRecycled) {
+        cached
+    } else {
+        val options = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeResource(context.resources, resId, options)
+            ?: throw IllegalStateException("Failed to decode wallpaper resource")
+        WallpaperBitmapCache.put(resId, decoded)
+        decoded
+    }
+
+    val srcW = srcBitmap.width.toFloat()
+    val srcH = srcBitmap.height.toFloat()
+    val screenW = screenWidth.toFloat()
+    val screenH = screenHeight.toFloat()
+    val dstW = targetWidth.toFloat()
+    val dstH = targetHeight.toFloat()
+
+    val fillScale = Math.max(dstW / srcW, dstH / srcH)
+
+    val baseScale = when (mode) {
+        WallpaperFitMode.FIT -> Math.min(screenW / srcW, screenH / srcH)
+        WallpaperFitMode.FILL -> fillScale
+        WallpaperFitMode.ORIGINAL -> 1.0f
+    }
+
+    val totalScale = if (mode == WallpaperFitMode.FILL) {
+        Math.max(baseScale * scale, fillScale)
+    } else {
+        baseScale * scale
+    }
+
+    val scaledW = srcW * totalScale
+    val scaledH = srcH * totalScale
+
+    val baseCenterX = dstW / 2f
+    val baseCenterY = dstH / 2f
+
+    val desiredLeft = (baseCenterX - scaledW / 2f) + panOffset.x
+    val desiredTop = (baseCenterY - scaledH / 2f) + panOffset.y
+
+    val drawLeft = if (mode == WallpaperFitMode.FILL) {
+        desiredLeft.coerceIn(dstW - scaledW, 0f)
+    } else {
+        desiredLeft
+    }
+
+    val drawTop = if (mode == WallpaperFitMode.FILL) {
+        desiredTop.coerceIn(dstH - scaledH, 0f)
+    } else {
+        desiredTop
+    }
+
+    val outputBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(outputBitmap)
+    canvas.drawColor(android.graphics.Color.BLACK)
+
+    val matrix = Matrix()
+    matrix.postScale(totalScale, totalScale)
+    matrix.postTranslate(drawLeft, drawTop)
+
+    val paint = Paint().apply {
+        isAntiAlias = true
+        isFilterBitmap = true
+    }
+
+    canvas.drawBitmap(srcBitmap, matrix, paint)
+    return outputBitmap
+}
+
+internal data class WallpaperCarouselDimensions(
+    val cardWidth: Dp,
+    val cardHeight: Dp,
+    val horizontalContentPadding: Dp
+)
+
+internal fun calculateWallpaperCarouselDimensions(
+    availableWidth: Dp,
+    availableHeight: Dp
+): WallpaperCarouselDimensions {
+    val safeWidth = availableWidth.value.coerceAtLeast(0f)
+    val safeHeight = availableHeight.value.coerceAtLeast(0f)
+
+    val portraitAspectRatio = 9f / 16f
+    val verticalBuffer = (safeHeight * 0.08f).coerceIn(8f, 24f)
+    val maxCardHeight = (safeHeight - verticalBuffer * 2f).coerceAtLeast(0f)
+
+    val maxCardWidthByRatio = safeWidth * 0.68f
+    val maxCardWidthByPeek = (safeWidth - 88f).coerceAtLeast(safeWidth * 0.55f)
+    val maxCardWidth = minOf(maxCardWidthByRatio, maxCardWidthByPeek).coerceAtLeast(0f)
+
+    val widthFromMaxHeight = maxCardHeight * portraitAspectRatio
+    val cardWidth = minOf(widthFromMaxHeight, maxCardWidth)
+    val cardHeight = (cardWidth / portraitAspectRatio).coerceAtMost(maxCardHeight)
+    val horizontalPadding = ((safeWidth - cardWidth) / 2f).coerceAtLeast(0f)
+
+    return WallpaperCarouselDimensions(
+        cardWidth = cardWidth.dp,
+        cardHeight = cardHeight.dp,
+        horizontalContentPadding = horizontalPadding.dp
+    )
+}
+
+internal data class WallpaperCarouselTabPosition(
+    val selectedWallpaperId: Int? = null,
+    val index: Int = 0
+)
+
+internal object WallpaperCarouselSessionState {
+    private var allWallpapersPosition = WallpaperCarouselTabPosition()
+    private var favouritesPosition = WallpaperCarouselTabPosition()
+
+    fun getPosition(favoritesOnly: Boolean): WallpaperCarouselTabPosition =
+        if (favoritesOnly) favouritesPosition else allWallpapersPosition
+
+    fun resolveIndex(
+        favoritesOnly: Boolean,
+        wallpapers: List<WallpaperItem>
+    ): Int {
+        if (wallpapers.isEmpty()) return 0
+        val saved = getPosition(favoritesOnly)
+        val savedId = saved.selectedWallpaperId
+        if (savedId != null) {
+            val matchedIndex = wallpapers.indexOfFirst { it.id == savedId }
+            if (matchedIndex >= 0) return matchedIndex
+        }
+        return saved.index.coerceIn(0, wallpapers.lastIndex)
+    }
+
+    fun updatePosition(
+        favoritesOnly: Boolean,
+        wallpaperId: Int,
+        index: Int
+    ) {
+        val next = WallpaperCarouselTabPosition(
+            selectedWallpaperId = wallpaperId,
+            index = index.coerceAtLeast(0)
+        )
+        if (favoritesOnly) {
+            favouritesPosition = next
+        } else {
+            allWallpapersPosition = next
+        }
+    }
+
+    fun resetForTesting() {
+        allWallpapersPosition = WallpaperCarouselTabPosition()
+        favouritesPosition = WallpaperCarouselTabPosition()
+    }
+}
+
+internal data class WallpaperCarouselCardTransform(
+    val translationX: Float,
+    val scale: Float,
+    val alpha: Float,
+    val blurDp: Float,
+    val dimAlpha: Float,
+    val shadowElevationDp: Float,
+    val zIndex: Float
+)
+
+internal fun calculateWallpaperCarouselCardTransform(
+    pageOffset: Float,
+    cardWidthPx: Float,
+    horizontalContentPaddingPx: Float
+): WallpaperCarouselCardTransform {
+    val absOffset = abs(pageOffset)
+
+    val scale = when {
+        absOffset <= 1f -> lerp(1.0f, 0.88f, absOffset)
+        absOffset <= 2f -> lerp(0.88f, 0.77f, absOffset - 1f)
+        else -> lerp(0.77f, 0.68f, (absOffset - 2f).coerceIn(0f, 1f))
+    }
+
+    val blurDp = when {
+        absOffset <= 0.02f -> 0f
+        absOffset <= 1f -> lerp(0f, 10f, ((absOffset - 0.02f) / 0.98f).coerceIn(0f, 1f))
+        absOffset <= 2f -> lerp(10f, 18f, absOffset - 1f)
+        else -> lerp(18f, 22f, (absOffset - 2f).coerceIn(0f, 1f))
+    }
+
+    val dimAlpha = when {
+        absOffset <= 0.02f -> 0f
+        absOffset <= 1f -> lerp(0f, 0.36f, ((absOffset - 0.02f) / 0.98f).coerceIn(0f, 1f))
+        absOffset <= 2f -> lerp(0.36f, 0.58f, absOffset - 1f)
+        else -> lerp(0.58f, 0.72f, (absOffset - 2f).coerceIn(0f, 1f))
+    }
+
+    val alpha = when {
+        absOffset <= 2f -> 1f
+        else -> lerp(1f, 0f, ((absOffset - 2f) / 0.65f).coerceIn(0f, 1f))
+    }
+
+    val shadowElevationDp = when {
+        absOffset <= 1f -> lerp(24f, 10f, absOffset)
+        absOffset <= 2f -> lerp(10f, 4f, absOffset - 1f)
+        else -> 0f
+    }
+
+    val maxPeek1 = (horizontalContentPaddingPx * 0.54f).coerceAtLeast(0f)
+    val peek1 = minOf(cardWidthPx * 0.12f, maxPeek1)
+    val maxPeek2 = (horizontalContentPaddingPx - peek1).coerceAtLeast(0f)
+    val peek2 = minOf(peek1 * 0.60f, maxPeek2 * 0.72f)
+
+    val centerOffset1 = cardWidthPx * (1f - 0.88f) / 2f + peek1
+    val centerOffset2 = cardWidthPx * (1f - 0.77f) / 2f + peek1 + peek2
+
+    val desiredDistanceFromCenter = when {
+        absOffset <= 1f -> lerp(0f, centerOffset1, absOffset)
+        absOffset <= 2f -> lerp(centerOffset1, centerOffset2, absOffset - 1f)
+        else -> centerOffset2
+    }
+
+    val direction = if (pageOffset == 0f) 0f else -sign(pageOffset)
+    val desiredCenter = direction * desiredDistanceFromCenter
+    val layoutCenter = -pageOffset * cardWidthPx
+    val translationX = desiredCenter - layoutCenter
+
+    val zIndex = 10f - absOffset
+
+    return WallpaperCarouselCardTransform(
+        translationX = translationX,
+        scale = scale,
+        alpha = alpha,
+        blurDp = blurDp,
+        dimAlpha = dimAlpha,
+        shadowElevationDp = shadowElevationDp,
+        zIndex = zIndex
+    )
+}
+
 @Composable
-fun WallpapersScreen() {
+private fun LayeredWallpaperCard(
+    wallpaper: WallpaperItem,
+    cardWidth: Dp,
+    cardHeight: Dp,
+    cardWidthPx: Float,
+    horizontalPaddingPx: Float,
+    cardBackgroundColor: Color,
+    pageOffsetProvider: () -> Float,
+    onClick: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(26.dp)
+    var lastBlurPxInt by remember { mutableIntStateOf(-1) }
+    var cachedBlurEffect by remember { mutableStateOf<BlurEffect?>(null) }
+
+    Card(
+        modifier = Modifier
+            .graphicsLayer {
+                val transform = calculateWallpaperCarouselCardTransform(
+                    pageOffset = pageOffsetProvider(),
+                    cardWidthPx = cardWidthPx,
+                    horizontalContentPaddingPx = horizontalPaddingPx
+                )
+                translationX = transform.translationX
+                scaleX = transform.scale
+                scaleY = transform.scale
+                alpha = transform.alpha
+                shadowElevation = transform.shadowElevationDp * density
+                shape = cardShape
+                clip = true
+                ambientShadowColor = Color.Black
+                spotShadowColor = Color.Black
+            }
+            .size(width = cardWidth, height = cardHeight)
+            .clip(cardShape)
+            .border(1.dp, Color.White.copy(alpha = 0.18f), cardShape)
+            .pressScale(onClick = onClick),
+        shape = cardShape,
+        colors = CardDefaults.cardColors(containerColor = cardBackgroundColor)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val context = LocalContext.current
+            val thumbModel = remember(wallpaper.id, wallpaper.thumbUrl, wallpaper.thumbResId) {
+                ZinkLog.d("ZinkCard", "Loading thumbnail for wallpaper ${wallpaper.id}: ${if (wallpaper.thumbUrl.length > 0) wallpaper.thumbUrl else wallpaper.thumbResId}")
+                ImageRequest.Builder(context)
+                    .data(if (wallpaper.thumbUrl.length > 0) wallpaper.thumbUrl else wallpaper.thumbResId)
+                    .crossfade(true)
+                    .listener(
+                        onSuccess = { _, _ -> ZinkLog.d("ZinkCard", "Thumbnail loaded successfully for wallpaper ${wallpaper.id}") },
+                        onError = { _, t -> ZinkLog.e("ZinkCard", "Thumbnail failed for wallpaper ${wallpaper.id}: ${t.throwable.message}") }
+                    )
+                    .build()
+            }
+
+            AsyncImage(
+                model = thumbModel,
+                contentDescription = if (wallpaper.name.length > 0) wallpaper.name else null,
+                contentScale = ContentScale.Crop,
+                error = if (wallpaper.thumbResId != 0) painterResource(wallpaper.thumbResId) else null,
+                placeholder = if (wallpaper.thumbResId != 0) painterResource(wallpaper.thumbResId) else null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val absOffset = abs(pageOffsetProvider())
+                        val blurDp = when {
+                            absOffset <= 0.02f -> 0f
+                            absOffset <= 1f -> lerp(0f, 10f, ((absOffset - 0.02f) / 0.98f).coerceIn(0f, 1f))
+                            absOffset <= 2f -> lerp(10f, 18f, absOffset - 1f)
+                            else -> lerp(18f, 22f, (absOffset - 2f).coerceIn(0f, 1f))
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.25f) {
+                            val blurPxInt = (blurDp * density).toInt()
+                            if (blurPxInt != lastBlurPxInt) {
+                                lastBlurPxInt = blurPxInt
+                                cachedBlurEffect = BlurEffect(blurPxInt.toFloat(), blurPxInt.toFloat(), TileMode.Clamp)
+                            }
+                            renderEffect = cachedBlurEffect
+                        } else {
+                            if (lastBlurPxInt != 0) {
+                                lastBlurPxInt = 0
+                                cachedBlurEffect = null
+                            }
+                            renderEffect = null
+                        }
+                    }
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val absOffset = abs(pageOffsetProvider())
+                        val dimAlpha = when {
+                            absOffset <= 0.02f -> 0f
+                            absOffset <= 1f -> lerp(0f, 0.36f, ((absOffset - 0.02f) / 0.98f).coerceIn(0f, 1f))
+                            absOffset <= 2f -> lerp(0.36f, 0.58f, absOffset - 1f)
+                            else -> lerp(0.58f, 0.72f, (absOffset - 2f).coerceIn(0f, 1f))
+                        }
+                        if (dimAlpha > 0f) {
+                            drawRect(Color.Black.copy(alpha = dimAlpha))
+                        }
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+fun WallpapersScreen(
+    onWallpaperClick: (WallpaperItem) -> Unit = {},
+    onPreviewStateChange: (isPreviewOpen: Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val colors = LocalZinkColors.current
-    var selectedWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
+
+    var manifestState by remember { mutableStateOf<WallpaperManifestState>(WallpaperManifestState.Loading) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(refreshTrigger) {
+        WallpapersStateManager.restore(context)
+        FavouritesManager.restore(context)
+        manifestState = WallpaperRepository.fetchManifest(context)
+    }
+
+    val activeWallpapers = when (val state = manifestState) {
+        is WallpaperManifestState.Success -> state.wallpapers
+        is WallpaperManifestState.Error -> if (state.fallbackWallpapers.size > 0) state.fallbackWallpapers else sampleWallpapers
+        is WallpaperManifestState.Loading -> WallpaperRepository.loadPersistedManifest(context) ?: WallpaperRepository.loadBundledManifest(context)
+    }
+
     val showFavoritesOnly = WallpapersStateManager.showFavoritesOnly
     val visibleWallpapers = filterWallpaperItems(
-        wallpapers = sampleWallpapers,
+        wallpapers = activeWallpapers,
         favoriteIds = FavouritesManager.favoritedIds,
         favoritesOnly = showFavoritesOnly
     )
+
+    var selectedWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
+
+    LaunchedEffect(selectedWallpaper) {
+        onPreviewStateChange(selectedWallpaper != null)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onPreviewStateChange(false)
+        }
+    }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
         modifier = Modifier
@@ -403,7 +943,7 @@ fun WallpapersScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
+                .padding(bottom = navBarBottom + 84.dp)
         ) {
             ZinkPageHeader(
                 title = "WALLPAPERS",
@@ -412,346 +952,281 @@ fun WallpapersScreen() {
                         text = if (showFavoritesOnly) {
                             "${visibleWallpapers.size} SAVED FAVOURITES"
                         } else {
-                            "${sampleWallpapers.size} CURATED DARK EXPERIENCES"
+                            "${sampleWallpapers.size} CURATED WALLPAPERS"
                         },
                         color = Muted,
                         fontSize = 10.sp,
                         letterSpacing = 2.sp
                     )
-                }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp)
             )
-            Spacer(Modifier.height(18.dp))
 
+            Spacer(Modifier.height(10.dp))
+
+            // Two controls: All Wallpapers | Favourites (Animated segmented control)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x11FFFFFF))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(horizontal = 16.dp)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(21.dp))
+                    .background(colors.cardBackground)
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(21.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("All Wallpapers" to false, "Favourites" to true).forEach { (label, favoritesOnly) ->
-                    val selected = showFavoritesOnly == favoritesOnly
+                listOf(Pair("All Wallpapers", false), Pair("Favourites", true)).forEach { (label, favoritesOnly) ->
+                    val isSelected = showFavoritesOnly == favoritesOnly
+                    val bgColor by animateColorAsState(
+                        targetValue = if (isSelected) Color(0xFF282830) else Color.Transparent,
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        label = "tab_bg"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White else Muted,
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        label = "tab_text"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) Color(0xFF282830) else Color.Transparent)
-                            .clickable { WallpapersStateManager.setShowFavoritesOnly(context, favoritesOnly) }
-                            .padding(vertical = 11.dp),
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(bgColor)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.Transparent,
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                            .pressScale {
+                                WallpapersStateManager.setShowFavoritesOnly(context, favoritesOnly)
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Silver else Muted,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                            color = textColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
 
+            // Dynamically proportioned layered carousel centered between selector and bottom navigation
             if (visibleWallpapers.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = 80.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FavoriteBorder,
-                        contentDescription = null,
-                        tint = Muted,
-                        modifier = Modifier.size(42.dp)
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "No Favourites Yet",
-                        color = Silver,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Tap the heart on a wallpaper to save it here.",
-                        color = Muted,
-                        fontSize = 12.sp
-                    )
-                }
-            } else {
-                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = navBarBottom + 104.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(
-                        items = visibleWallpapers,
-                        key = { it.id },
-                        contentType = { "wallpaper_grid_card" }
-                    ) { wallpaper ->
-                        WallpaperGridCard(
-                            wallpaper = wallpaper,
-                            onClick = { selectedWallpaper = wallpaper }
-                        )
-                    }
-                }
-            }
-        }
-
-        selectedWallpaper?.let { wallpaper ->
-            FullWallpaperPreviewDialog(
-                wallpaper = wallpaper,
-                onDismiss = { selectedWallpaper = null }
-            )
-        }
-    }
-}
-
-@Composable
-fun FavouritesScreen() {
-    val colors = LocalZinkColors.current
-    var selectedWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
-    val favoritedList = remember {
-        derivedStateOf {
-            sampleWallpapers.filter { FavouritesManager.isFavorite(it.id) }
-        }
-    }.value
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-        ) {
-            ZinkPageHeader(
-                title = "FAVOURITES",
-                subtitleContent = {
-                    AnimatedContent(
-                        targetState = favoritedList.size,
-                        transitionSpec = {
-                            (slideInVertically(animationSpec = tween(250)) { height -> height } + fadeIn())
-                                .togetherWith(slideOutVertically(animationSpec = tween(250)) { height -> -height } + fadeOut())
-                        },
-                        label = "fav_count_anim"
-                    ) { count ->
-                        Text(
-                            text = "$count SAVED WALLPAPERS",
-                            color = Muted,
-                            fontSize = 10.sp,
-                            letterSpacing = 2.sp
-                        )
-                    }
-                }
-            )
-            Spacer(Modifier.height(24.dp))
-
-            AnimatedVisibility(
-                visible = favoritedList.isEmpty(),
-                enter = fadeIn(animationSpec = tween(300)) + scaleIn(animationSpec = tween(300, easing = FastOutSlowInEasing), initialScale = 0.90f),
-                exit = fadeOut(animationSpec = tween(200))
-            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 80.dp),
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FavoriteBorder,
-                            contentDescription = null,
-                            tint = Muted,
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            text = "No Favourites Yet",
-                            color = Silver,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Tap the heart icon on any wallpaper preview to save your favourite wallpapers here.",
-                            color = Muted,
-                            fontSize = 13.sp,
-                            letterSpacing = 0.5.sp,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        )
-                    }
+                    Text(
+                        text = if (showFavoritesOnly) {
+                            "No favourite wallpapers yet.\nTap any wallpaper to preview."
+                        } else {
+                            "No wallpapers found."
+                        },
+                        color = Muted,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                 }
-            }
-
-            AnimatedVisibility(
-                visible = favoritedList.isNotEmpty(),
-                enter = fadeIn(animationSpec = tween(300)),
-                exit = fadeOut(animationSpec = tween(200))
-            ) {
-                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = navBarBottom + 104.dp),
-                    modifier = Modifier.fillMaxSize()
+            } else {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    items(
-                        items = favoritedList,
-                        key = { it.id },
-                        contentType = { "wallpaper_grid_card" }
-                    ) { wallpaper ->
-                        WallpaperGridCard(
-                            wallpaper = wallpaper,
-                            onClick = { selectedWallpaper = wallpaper }
+                    val dimensions = calculateWallpaperCarouselDimensions(
+                        availableWidth = maxWidth,
+                        availableHeight = maxHeight
+                    )
+                    val density = LocalDensity.current
+                    val cardWidthPx = with(density) { dimensions.cardWidth.toPx() }
+                    val horizontalPaddingPx = with(density) { dimensions.horizontalContentPadding.toPx() }
+                    val scope = rememberCoroutineScope()
+
+                    key(showFavoritesOnly) {
+                        val initialIndex = remember(showFavoritesOnly) {
+                            WallpaperCarouselSessionState.resolveIndex(showFavoritesOnly, visibleWallpapers)
+                        }
+                        val pagerState = rememberPagerState(
+                            initialPage = initialIndex,
+                            pageCount = { visibleWallpapers.size }
                         )
+                        val currentVisibleWallpapers by rememberUpdatedState(visibleWallpapers)
+                        val visibleIds = remember(visibleWallpapers) { visibleWallpapers.map { it.id } }
+
+                        LaunchedEffect(pagerState, showFavoritesOnly) {
+                            snapshotFlow { pagerState.currentPage }
+                                .collect { page ->
+                                    val item = currentVisibleWallpapers.getOrNull(page)
+                                    if (item != null) {
+                                        WallpaperCarouselSessionState.updatePosition(
+                                            favoritesOnly = showFavoritesOnly,
+                                            wallpaperId = item.id,
+                                            index = page
+                                        )
+                                    }
+                                }
+                        }
+
+                        LaunchedEffect(visibleIds, showFavoritesOnly) {
+                            val targetIndex = WallpaperCarouselSessionState.resolveIndex(
+                                favoritesOnly = showFavoritesOnly,
+                                wallpapers = visibleWallpapers
+                            )
+                            if (pagerState.currentPage != targetIndex) {
+                                pagerState.scrollToPage(targetIndex)
+                            }
+                            visibleWallpapers.getOrNull(targetIndex)?.let { item ->
+                                WallpaperCarouselSessionState.updatePosition(
+                                    favoritesOnly = showFavoritesOnly,
+                                    wallpaperId = item.id,
+                                    index = targetIndex
+                                )
+                            }
+                        }
+
+                        val flingBehavior = PagerDefaults.flingBehavior(
+                            state = pagerState,
+                            pagerSnapDistance = PagerSnapDistance.atMost(3),
+                            snapAnimationSpec = spring(
+                                stiffness = 600f,
+                                dampingRatio = 0.85f
+                            ),
+                            snapPositionalThreshold = 0.3f
+                        )
+
+                        HorizontalPager(
+                            state = pagerState,
+                            contentPadding = PaddingValues(horizontal = dimensions.horizontalContentPadding),
+                            pageSpacing = 0.dp,
+                            beyondViewportPageCount = 2,
+                            flingBehavior = flingBehavior,
+                            verticalAlignment = Alignment.CenterVertically,
+                            key = { index -> visibleWallpapers[index].id },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                        ) { page ->
+                            val wallpaper = visibleWallpapers[page]
+                            val pageOffsetProvider = remember(pagerState, page) {
+                                { (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction }
+                            }
+                            val zIndex = remember(pagerState.currentPage, page) {
+                                10f - abs(pagerState.currentPage - page)
+                            }
+                            val onCardClick = remember(wallpaper, pagerState, page) {
+                                {
+                                    val absOffset = abs(pageOffsetProvider())
+                                    if (absOffset < 0.35f) {
+                                        selectedWallpaper = wallpaper
+                                        onWallpaperClick(wallpaper)
+                                    } else {
+                                        scope.launch { pagerState.animateScrollToPage(page) }
+                                    }
+                                    Unit
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(zIndex)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LayeredWallpaperCard(
+                                    wallpaper = wallpaper,
+                                    cardWidth = dimensions.cardWidth,
+                                    cardHeight = dimensions.cardHeight,
+                                    cardWidthPx = cardWidthPx,
+                                    horizontalPaddingPx = horizontalPaddingPx,
+                                    cardBackgroundColor = colors.cardBackground,
+                                    pageOffsetProvider = pageOffsetProvider,
+                                    onClick = onCardClick
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        selectedWallpaper?.let { wallpaper ->
-            FullWallpaperPreviewDialog(
-                wallpaper = wallpaper,
+        selectedWallpaper?.let { item ->
+            WallpaperDetailSheet(
+                wallpaper = item,
                 onDismiss = { selectedWallpaper = null }
             )
         }
     }
 }
 
-@Composable
-fun WallpaperGridCard(
-    wallpaper: WallpaperItem,
-    onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    val colors = LocalZinkColors.current
-    var bitmapState by remember(wallpaper.thumbResId) {
-        mutableStateOf(WallpaperBitmapCache.get(wallpaper.thumbResId))
-    }
-
-    var isVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        isVisible = true
-    }
-
-    val cardScale by animateFloatAsState(
-        targetValue = if (isVisible) 1.0f else 0.92f,
-        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-        label = "card_entry_scale"
-    )
-
-    val cardAlpha by animateFloatAsState(
-        targetValue = if (isVisible) 1.0f else 0.0f,
-        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
-        label = "card_entry_alpha"
-    )
-
-    LaunchedEffect(wallpaper.thumbResId) {
-        if (bitmapState == null) {
-            withContext(Dispatchers.IO) {
-                val decoded = BitmapFactory.decodeResource(context.resources, wallpaper.thumbResId)
-                decoded?.let {
-                    WallpaperBitmapCache.put(wallpaper.thumbResId, it)
-                    withContext(Dispatchers.Main) {
-                        bitmapState = it
-                    }
-                }
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(220.dp)
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-                alpha = cardAlpha
-            }
-            .clip(RoundedCornerShape(18.dp))
-            .background(colors.cardBackground)
-            .glowingBorderOnPress(RoundedCornerShape(18.dp))
-            .pressScale(onClick = onClick)
-    ) {
-        val bitmap = bitmapState
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = wallpaper.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Image(
-                painter = painterResource(wallpaper.thumbResId),
-                contentDescription = wallpaper.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.85f)
-                        )
-                    )
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            contentAlignment = Alignment.BottomStart
-        ) {
-            Text(
-                text = wallpaper.title,
-                color = Silver,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
-        }
-    }
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> this.baseContext.findActivity()
+    else -> null
 }
 
 @Composable
-fun FullWallpaperPreviewDialog(
+fun WallpaperDetailSheet(
     wallpaper: WallpaperItem,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val configuration = LocalConfiguration.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
 
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.roundToPx() }
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.roundToPx() }
+    val toastManager = remember(context) { SingleToastManager(context) }
+    DisposableEffect(Unit) {
+        onDispose {
+            toastManager.cancelActive()
+        }
+    }
 
-    // Fit Mode: Original selected by default
-    var fitMode by remember { mutableStateOf(WallpaperFitMode.ORIGINAL) }
+    val screenWidthPx = configuration.screenWidthDp * density.density
+    val screenHeightPx = configuration.screenHeightDp * density.density
+
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var previewMode by remember { mutableStateOf(WallpaperTarget.HOME) }
+    var controlsVisible by remember { mutableStateOf(true) }
 
-    var showApplyOptions by remember { mutableStateOf(false) }
+    LaunchedEffect(previewMode) {
+        zoomScale = 1.0f
+        panOffset = Offset.Zero
+    }
+
+    val activity = context.findActivity()
+    val window = activity?.window
+    val insetsController = remember(window) {
+        window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    }
+
+    LaunchedEffect(insetsController) {
+        insetsController?.let { controller ->
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    DisposableEffect(insetsController) {
+        onDispose {
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    var showApplyDialog by remember { mutableStateOf(false) }
     var isApplying by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
 
@@ -772,15 +1247,21 @@ fun FullWallpaperPreviewDialog(
         label = "preview_alpha"
     )
 
+    val controlsAlpha by animateFloatAsState(
+        targetValue = if (controlsVisible && isAppeared) 1.0f else 0f,
+        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        label = "controls_alpha"
+    )
+
     val topBarOffset by animateDpAsState(
-        targetValue = if (isAppeared) 0.dp else (-40).dp,
-        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        targetValue = if (controlsVisible && isAppeared) 0.dp else (-120).dp,
+        animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "top_bar_offset"
     )
 
     val bottomBarOffset by animateDpAsState(
-        targetValue = if (isAppeared) 0.dp else 40.dp,
-        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        targetValue = if (controlsVisible && isAppeared) 0.dp else 150.dp,
+        animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "bottom_bar_offset"
     )
 
@@ -800,11 +1281,10 @@ fun FullWallpaperPreviewDialog(
             var success = false
             var errorMsg = ""
             try {
-                val bitmap = decodeWallpaperForDownload(context, wallpaper.fullResId, quality)
+                val bitmap = decodeWallpaperForDownload(context, wallpaper, quality)
                     ?: throw IllegalStateException("Unable to decode wallpaper")
                 try {
-                    val cleanTitle = wallpaper.title.replace(Regex("[^a-zA-Z0-9_]"), "_")
-                    val filename = "Zink_${cleanTitle}_${System.currentTimeMillis()}.jpg"
+                    val filename = "Zink_Wallpaper_${wallpaper.id}_${System.currentTimeMillis()}.jpg"
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val contentValues = ContentValues().apply {
@@ -842,15 +1322,16 @@ fun FullWallpaperPreviewDialog(
             withContext(Dispatchers.Main) {
                 isDownloading = false
                 if (success) {
-                    Toast.makeText(context, "Wallpaper downloaded to gallery!", Toast.LENGTH_SHORT).show()
+                    toastManager.showToast("Wallpaper downloaded to gallery!")
                 } else {
-                    Toast.makeText(context, "Download failed: $errorMsg", Toast.LENGTH_LONG).show()
+                    toastManager.showToast("Download failed: $errorMsg", duration = Toast.LENGTH_LONG)
                 }
             }
         }
     }
 
-    fun setWallpaper(target: WallpaperTarget) {
+    fun applyWallpaper(target: WallpaperTarget) {
+        if (isApplying) return
         isApplying = true
         scope.launch(Dispatchers.IO) {
             val wm = WallpaperManager.getInstance(context)
@@ -862,14 +1343,23 @@ fun FullWallpaperPreviewDialog(
                     WallpaperTarget.LOCK -> WallpaperManager.FLAG_LOCK
                     WallpaperTarget.BOTH -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
                 }
+                val metrics = context.resources.displayMetrics
+                val realWidth = metrics.widthPixels
+                val realHeight = metrics.heightPixels
+
+                val targetWidth = realWidth
+                val targetHeight = realHeight
+
                 val processedBitmap = renderCustomWallpaperBitmap(
                     context = context,
-                    resId = wallpaper.fullResId,
+                    wallpaper = wallpaper,
                     scale = zoomScale,
                     panOffset = panOffset,
-                    mode = fitMode,
-                    targetWidth = screenWidthPx,
-                    targetHeight = screenHeightPx
+                    mode = WallpaperFitMode.FILL,
+                    targetWidth = targetWidth,
+                    targetHeight = targetHeight,
+                    screenWidth = realWidth,
+                    screenHeight = realHeight
                 )
                 wm.setBitmap(processedBitmap, null, true, flags)
                 success = true
@@ -885,360 +1375,378 @@ fun FullWallpaperPreviewDialog(
                         WallpaperTarget.LOCK -> "Lock screen"
                         WallpaperTarget.BOTH -> "Home & Lock screens"
                     }
-                    Toast.makeText(context, "Wallpaper applied to $targetName!", Toast.LENGTH_SHORT).show()
-                    showApplyOptions = false
+                    toastManager.showToast("Wallpaper applied to $targetName!")
+                    showApplyDialog = false
                 } else {
-                    Toast.makeText(context, "Failed: $errorMsg", Toast.LENGTH_LONG).show()
+                    toastManager.showToast("Failed: $errorMsg", duration = Toast.LENGTH_LONG)
                 }
             }
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    val animatedZoomScale by animateFloatAsState(
+        targetValue = zoomScale,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "zoom"
+    )
+
+    val animatedPanOffset by animateOffsetAsState(
+        targetValue = panOffset,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "pan"
+    )
+
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        controlsVisible = !controlsVisible
+                    }
+                )
+            }
     ) {
-        val colors = LocalZinkColors.current
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background)
-        ) {
-            // Interactive Fullscreen Wallpaper Viewport (Direct gesture control, no crop overlays)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, _ ->
-                            zoomScale = (zoomScale * zoom).coerceIn(0.75f, 2.0f)
+                            zoomScale = (zoomScale * zoom).coerceIn(0.75f, 3.0f)
                             panOffset += pan
                         }
                     }
                     .graphicsLayer {
-                        scaleX = previewScale
-                        scaleY = previewScale
+                        scaleX = previewScale * animatedZoomScale
+                        scaleY = previewScale * animatedZoomScale
+                        translationX = animatedPanOffset.x
+                        translationY = animatedPanOffset.y
                         alpha = previewAlpha
-                    }
-            ) {
-                val contentScaleMode = when (fitMode) {
-                    WallpaperFitMode.FIT -> ContentScale.Fit
-                    WallpaperFitMode.FILL -> ContentScale.Crop
-                    WallpaperFitMode.ORIGINAL -> ContentScale.None
-                }
-
-                Image(
-                    painter = painterResource(wallpaper.fullResId),
-                    contentDescription = wallpaper.title,
-                    contentScale = contentScaleMode,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = panOffset.x
-                            translationY = panOffset.y
-                        }
-                )
-            }
-
-            // Top Header Bar (Close | Title | Reset)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset(y = topBarOffset)
-                    .height(110.dp)
-                    .align(Alignment.TopCenter)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.85f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x66000000))
-                        .pressScale()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close preview",
-                        tint = Silver
-                    )
-                }
-
-                Text(
-                    text = wallpaper.title,
-                    color = Silver,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-
-                // Reset Positioning Button
-                IconButton(
-                    onClick = {
-                        fitMode = WallpaperFitMode.ORIGINAL
-                        zoomScale = 1.0f
-                        panOffset = Offset.Zero
                     },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .align(Alignment.CenterEnd)
-                        .clip(CircleShape)
-                        .background(Color(0x66000000))
-                        .pressScale()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Reset positioning",
-                        tint = Silver
-                    )
-                }
-            }
-
-            // Bottom Control Panel & Action Row
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset(y = bottomBarOffset)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.95f)
-                            )
-                        )
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
-                // 1. Zoom Slider Row (Placed neatly above Fit selector)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Zoom: ${(zoomScale * 100).roundToInt()}%",
-                        color = Silver,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.width(80.dp)
-                    )
-
-                    Slider(
-                        value = zoomScale,
-                        onValueChange = { zoomScale = it },
-                        valueRange = 0.75f..2.0f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Silver,
-                            activeTrackColor = Silver,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                // 2. Fit Mode Selector Pills Row (Fit | Original | Fill)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(
-                        WallpaperFitMode.FIT to "Fit",
-                        WallpaperFitMode.ORIGINAL to "Original",
-                        WallpaperFitMode.FILL to "Fill"
-                    ).forEach { (mode, label) ->
-                        val isSelected = fitMode == mode
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) Silver else Color(0x22141417))
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.15f),
-                                    shape = CircleShape
-                                )
-                                .clickable {
-                                    fitMode = mode
-                                    zoomScale = 1.0f
-                                    panOffset = Offset.Zero
+                // Layer 1: Selected custom wallpaper with zoom/pan
+                val fullResModel = remember(wallpaper.id, wallpaper.fullUrl, wallpaper.fullResId) {
+                    if (WallpaperStorageManager.isDownloadedLocally(context, wallpaper.id)) {
+                        ZinkLog.d("ZinkDetail", "Loading full-res locally for wallpaper ${wallpaper.id}")
+                        WallpaperStorageManager.getLocalFullResFile(context, wallpaper.id)
+                    } else if (wallpaper.fullUrl.length > 0) {
+                        ZinkLog.d("ZinkDetail", "Loading full-res from GitHub URL for wallpaper ${wallpaper.id}: ${wallpaper.fullUrl}")
+                        ImageRequest.Builder(context)
+                            .data(wallpaper.fullUrl)
+                            .crossfade(true)
+                            .listener(
+                                onSuccess = { _, _ ->
+                                    ZinkLog.d("ZinkDetail", "Full-res loaded successfully via Coil for wallpaper ${wallpaper.id}")
+                                    scope.launch(Dispatchers.IO) {
+                                        val bmp = WallpaperStorageManager.decodeLocalFullResBitmap(context, wallpaper.id)
+                                        if (bmp == null) {
+                                            try {
+                                                val loader = ZinkImageLoader.get(context)
+                                                val req = ImageRequest.Builder(context).data(wallpaper.fullUrl).allowHardware(false).build()
+                                                val res = loader.execute(req)
+                                                val drw = (res as? coil.request.SuccessResult)?.drawable
+                                                if (drw is BitmapDrawable) {
+                                                    WallpaperStorageManager.saveFullResLocally(context, wallpaper.id, drw.bitmap)
+                                                }
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
                                 },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color(0xFF141417) else Silver,
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                onError = { _, t -> ZinkLog.e("ZinkDetail", "Full-res failed for wallpaper ${wallpaper.id}: ${t.throwable.message}") }
                             )
-                        }
+                            .build()
+                    } else {
+                        wallpaper.fullResId
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                AsyncImage(
+                    model = fullResModel,
+                    contentDescription = if (wallpaper.name.length > 0) wallpaper.name else null,
+                    contentScale = ContentScale.Crop,
+                    error = if (wallpaper.fullResId != 0) painterResource(wallpaper.fullResId) else null,
+                    placeholder = if (wallpaper.thumbResId != 0) painterResource(wallpaper.thumbResId) else null,
+                    modifier = Modifier.fillMaxSize()
+                )
 
-                // 3. Main Action Row (Download | Set Wallpaper | Favourite)
-                Row(
-                    modifier = Modifier.padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Download Icon (Left)
-                    IconButton(
-                        onClick = { downloadWallpaper() },
-                        enabled = !isDownloading,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .graphicsLayer {
-                                scaleX = downloadScale.value
-                                scaleY = downloadScale.value
-                            }
-                            .clip(CircleShape)
-                            .background(Color(0xDD222226))
-                            .glowingBorderOnPress(CircleShape)
-                            .pressScale()
-                    ) {
-                        if (isDownloading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Silver,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.FileDownload,
-                                contentDescription = "Download wallpaper",
-                                tint = Silver,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    // Set Wallpaper Primary Action Button (Center)
-                    Button(
-                        onClick = { showApplyOptions = true },
-                        enabled = !isApplying,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xDD222226),
-                            contentColor = Silver
+                // Layer 2: Bundled Nothing Phone template screenshot (Home or Lock) with Screen blend mode
+                AnimatedContent(
+                    targetState = previewMode,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(220))
+                    },
+                    label = "preview_mode_transition"
+                ) { mode ->
+                    Image(
+                        painter = painterResource(
+                            if (mode == WallpaperTarget.LOCK) R.drawable.preview_lock_template else R.drawable.preview_home_template
                         ),
-                        shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .height(48.dp)
-                            .pressScale()
-                    ) {
-                        if (isApplying) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Silver,
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Applying...", fontSize = 14.sp)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Wallpaper,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Set Wallpaper", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-
-                    // Favourite Icon (Right)
-                    val isFav = FavouritesManager.isFavorite(wallpaper.id)
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                favScale.animateTo(1.35f, spring(stiffness = Spring.StiffnessHigh))
-                                favScale.animateTo(1.0f, spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy))
-                            }
-                            FavouritesManager.toggleFavorite(
-                                context = context,
-                                id = wallpaper.id,
-                                availableIds = sampleWallpapers.mapTo(mutableSetOf()) { it.id }
-                            )
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
+                            .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = favScale.value
-                                scaleY = favScale.value
+                                blendMode = BlendMode.Screen
                             }
-                            .clip(CircleShape)
-                            .background(Color(0xDD222226))
-                            .border(
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isFav) Color(0xFFFF5252).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.25f)
-                                ),
-                                shape = CircleShape
-                            )
-                            .pressScale()
+                    )
+                }
+            }
+
+            if (controlsAlpha > 0.001f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset(y = bottomBarOffset)
+                        .graphicsLayer { alpha = controlsAlpha }
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(Color(0xFF18181B).copy(alpha = 0.85f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(32.dp))
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Favourite wallpaper",
-                            tint = if (isFav) Color(0xFFFF5252) else Silver,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        // Top Row — Segmented Preview Toggle (Home / Lock)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(23.dp))
+                                .background(Color(0x22000000))
+                                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(23.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                Pair(WallpaperTarget.HOME, "Home"),
+                                Pair(WallpaperTarget.LOCK, "Lock")
+                            ).forEach { (target, label) ->
+                                val icon = if (target == WallpaperTarget.HOME) Icons.Outlined.PhoneAndroid else Icons.Outlined.Lock
+                                val isSelected = previewMode == target
+                                val bgCol by animateColorAsState(
+                                    targetValue = if (isSelected) Color(0xFF282830) else Color.Transparent,
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    label = "target_bg"
+                                )
+                                val borderCol by animateColorAsState(
+                                    targetValue = if (isSelected) Color.White.copy(alpha = 0.60f) else Color.Transparent,
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    label = "target_border"
+                                )
+                                val contentCol by animateColorAsState(
+                                    targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.60f),
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    label = "target_text"
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(bgCol)
+                                        .border(1.dp, borderCol, RoundedCornerShape(20.dp))
+                                        .pressScale {
+                                            if (controlsVisible) {
+                                                previewMode = target
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = contentCol,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = label,
+                                            color = contentCol,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bottom Row — Compact Action Bar (Download + Set Wallpaper + Favorite)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Left: Download Button (48dp x 48dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .graphicsLayer {
+                                        scaleX = downloadScale.value
+                                        scaleY = downloadScale.value
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF282830))
+                                    .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                    .pressScale {
+                                        if (controlsVisible) downloadWallpaper()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDownloading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FileDownload,
+                                        contentDescription = "Download",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            // Center: Compact Set Wallpaper Button
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(Color(0xFF222226))
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
+                                    .pressScale {
+                                        if (controlsVisible && !isApplying) showApplyDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    if (isApplying) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Applying...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Set Wallpaper", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+
+                            // Right: Favorite Button (48dp x 48dp)
+                            val isFav = FavouritesManager.isFavorite(wallpaper.id)
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .graphicsLayer {
+                                        scaleX = favScale.value
+                                        scaleY = favScale.value
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF282830))
+                                    .border(
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (isFav) Color(0xFFFF5252).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.20f)
+                                        ),
+                                        shape = CircleShape
+                                    )
+                                    .pressScale {
+                                        if (controlsVisible) {
+                                            scope.launch {
+                                                favScale.animateTo(1.35f, spring(stiffness = Spring.StiffnessHigh))
+                                                favScale.animateTo(1.0f, spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy))
+                                            }
+                                            FavouritesManager.toggleFavorite(
+                                                context = context,
+                                                id = wallpaper.id,
+                                                availableIds = sampleWallpapers.mapTo(mutableSetOf()) { it.id }
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = "Favourite",
+                                    tint = if (isFav) Color(0xFFFF5252) else Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            if (showApplyOptions) {
+            AnimatedVisibility(
+                visible = showApplyDialog,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(250)) { it / 2 } + scaleIn(tween(250), initialScale = 0.92f),
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 } + scaleOut(tween(200), targetScale = 0.92f),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .clickable { showApplyOptions = false },
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .clickable { showApplyDialog = false },
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                             .background(Color(0xFF141417))
                             .border(
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                             )
                             .navigationBarsPadding()
-                            .padding(24.dp)
+                            .padding(28.dp)
                             .clickable(enabled = false) {}
                     ) {
                         Text(
-                            text = "Apply Wallpaper to",
+                            text = "Apply Wallpaper",
                             color = Silver,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Light,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.align(Alignment.CenterHorizontally)
                         )
 
@@ -1246,33 +1754,33 @@ fun FullWallpaperPreviewDialog(
 
                         WallpaperOptionRow(
                             title = "Home Screen",
-                            subtitle = "Apply custom crop to Home screen",
+                            subtitle = "Apply to Home screen",
                             icon = Icons.Outlined.PhoneAndroid,
-                            onClick = { setWallpaper(WallpaperTarget.HOME) }
+                            onClick = { applyWallpaper(WallpaperTarget.HOME) }
                         )
 
                         Spacer(Modifier.height(10.dp))
 
                         WallpaperOptionRow(
                             title = "Lock Screen",
-                            subtitle = "Apply custom crop to Lock screen",
+                            subtitle = "Apply to Lock screen",
                             icon = Icons.Outlined.Lock,
-                            onClick = { setWallpaper(WallpaperTarget.LOCK) }
+                            onClick = { applyWallpaper(WallpaperTarget.LOCK) }
                         )
 
                         Spacer(Modifier.height(10.dp))
 
                         WallpaperOptionRow(
-                            title = "Home & Lock Screen",
-                            subtitle = "Apply custom crop to both screens",
+                            title = "Both Screens",
+                            subtitle = "Apply to Home and Lock screens",
                             icon = Icons.Outlined.Check,
-                            onClick = { setWallpaper(WallpaperTarget.BOTH) }
+                            onClick = { applyWallpaper(WallpaperTarget.BOTH) }
                         )
 
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(20.dp))
 
                         TextButton(
-                            onClick = { showApplyOptions = false },
+                            onClick = { showApplyDialog = false },
                             modifier = Modifier.align(Alignment.CenterHorizontally)
                         ) {
                             Text("Cancel", color = Muted, fontSize = 14.sp)
@@ -1282,7 +1790,6 @@ fun FullWallpaperPreviewDialog(
             }
         }
     }
-}
 
 @Composable
 fun WallpaperOptionRow(
@@ -1291,33 +1798,32 @@ fun WallpaperOptionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit
 ) {
-    val colors = LocalZinkColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.cardBackground)
-            .glowingBorderOnPress(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0x22FFFFFF))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
             .pressScale(onClick = onClick)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Silver,
-            modifier = Modifier.size(24.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(Color(0x33FFFFFF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = Silver, modifier = Modifier.size(20.dp))
+        }
+
         Spacer(Modifier.width(16.dp))
+
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = Silver, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Muted, fontSize = 12.sp)
+            Text(text = title, color = Silver, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(text = subtitle, color = Muted, fontSize = 12.sp)
         }
     }
-}
-
-@Preview
-@Composable
-fun WallpapersScreenPreview() {
-    WallpapersScreen()
 }

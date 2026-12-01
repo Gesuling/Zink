@@ -1,8 +1,6 @@
 package com.gesuling.zink.ui.settings
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChangelogVersionTest {
@@ -16,12 +14,13 @@ class ChangelogVersionTest {
     }
 
     @Test
-    fun releasePublishedStatusDistinguishesPublishedVsPlanned() {
-        assertTrue(isReleasePublished("v0.1.1"))
-        assertTrue(isReleasePublished("v0.1.2"))
-        assertTrue(isReleasePublished("v0.1.3"))
-        assertTrue(isReleasePublished("v0.1.4"))
+    fun versionComparisonHandlesMajorAndPatchChanges() {
+        assertEquals(1, compareVersions("v1.0.0", "v0.9.9"))
+        assertEquals(-1, compareVersions("v1.0.0", "v1.0.1"))
+    }
 
-        assertFalse(isReleasePublished("v0.1.5"))
+    @Test
+    fun versionComparisonHandlesMissingTrailingSegments() {
+        assertEquals(0, compareVersions("v1.0", "1.0.0"))
     }
 }
