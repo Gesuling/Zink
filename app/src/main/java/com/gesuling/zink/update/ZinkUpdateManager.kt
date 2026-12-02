@@ -13,6 +13,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -74,7 +80,9 @@ object ZinkUpdateManager {
     private const val CHANNEL_ID = "zink_updates"
     private const val PREFS_NAME = "zink_update_prefs"
     private const val KEY_SUPPRESSED_VERSION = "suppressed_version"
-    private const val NOTIFICATION_ID = 1001
+    const val NOTIFICATION_ID = 1001
+    const val ACTION_UPDATE = "ACTION_UPDATE"
+    const val ACTION_LATER = "ACTION_LATER"
 
     private val isDownloading = AtomicBoolean(false)
 
@@ -222,23 +230,26 @@ object ZinkUpdateManager {
     }
 
     fun showUpdateNotification(context: Context, release: GitHubRelease) {
+        if (isDownloading.get()) return
         createNotificationChannel(context)
 
-        val updateIntent = Intent(context, UpdateActionReceiver::class.java).apply {
-            action = "ACTION_UPDATE"
+        val updateIntent = Intent(context, com.gesuling.zink.MainActivity::class.java).apply {
+            action = ACTION_UPDATE
             putExtra("apk_url", release.apkUrl ?: "")
             putExtra("version", release.tagName)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val updatePendingIntent = PendingIntent.getBroadcast(
+        val updatePendingIntent = PendingIntent.getActivity(
             context, 0, updateIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val laterIntent = Intent(context, UpdateActionReceiver::class.java).apply {
-            action = "ACTION_LATER"
+        val laterIntent = Intent(context, com.gesuling.zink.MainActivity::class.java).apply {
+            action = ACTION_LATER
             putExtra("version", release.tagName)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val laterPendingIntent = PendingIntent.getBroadcast(
+        val laterPendingIntent = PendingIntent.getActivity(
             context, 1, laterIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -334,6 +345,7 @@ object ZinkUpdateManager {
         context: Context,
         apkUrl: String,
         onProgress: (Float) -> Unit,
+        onSuccess: (File) -> Unit,
         onError: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
         if (!isDownloading.compareAndSet(false, true)) {
@@ -415,22 +427,18 @@ object ZinkUpdateManager {
                 return@withContext
             }
 
-            if (tempFile.renameTo(targetFile)) {
-                isDownloading.set(false)
-                withContext(Dispatchers.Main) {
-                    installApk(appContext, targetFile, onError)
-                }
-            } else {
+            if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
-                isDownloading.set(false)
-                withContext(Dispatchers.Main) {
-                    installApk(appContext, targetFile, onError)
-                }
             }
+            isDownloading.set(false)
+            onSuccess(targetFile)
         } catch (e: Exception) {
             if (tempFile.exists()) tempFile.delete()
             isDownloading.set(false)
+            if (e is CancellationException) {
+                throw e
+            }
             onError(e.localizedMessage ?: "Download failed")
         }
     }
@@ -496,47 +504,46 @@ class ZinkUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
     }
 }
 
-class UpdateActionReceiver : BroadcastReceiver() {
+sealed interface UpdateUiEvent {
+    data class ReadyToInstall(val file: File) : UpdateUiEvent
+    data class Error(val message: String) : UpdateUiEvent
+}
 
-    override fun onReceive(context: Context, intent: Intent) {
-        val notificationManager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+class ZinkUpdateViewModel : ViewModel() {
+    private val _updateEvent = MutableStateFlow<UpdateUiEvent?>(null)
+    val updateEvent: StateFlow<UpdateUiEvent?> = _updateEvent.asStateFlow()
 
-        when (intent.action) {
-            "ACTION_LATER" -> {
-                notificationManager.cancel(1001)
-            }
+    fun clearEvent() {
+        _updateEvent.value = null
+    }
 
-            "ACTION_UPDATE" -> {
-                notificationManager.cancel(1001)
-                val urlString = intent.getStringExtra("apk_url") ?: ""
-                if (!urlString.startsWith("https://")) {
-                    Toast.makeText(context, "No valid update APK URL found", Toast.LENGTH_LONG).show()
-                    return
-                }
+    fun startUpdateDownload(context: Context, apkUrl: String, version: String) {
+        val appContext = context.applicationContext
+        if (!apkUrl.startsWith("https://")) {
+            _updateEvent.value = UpdateUiEvent.Error("No valid update APK URL found")
+            return
+        }
 
-                val pendingResult = goAsync()
-
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        ZinkUpdateManager.downloadAndInstallApk(
-                            context = context,
-                            apkUrl = urlString,
-                            onProgress = {},
-                            onError = { error ->
-                                CoroutineScope(Dispatchers.Main).launch {
-                                    Toast.makeText(context, "Update failed: $error", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        )
-                    } finally {
-                        pendingResult.finish()
+        viewModelScope.launch(Dispatchers.IO) {
+            ZinkUpdateManager.downloadAndInstallApk(
+                context = appContext,
+                apkUrl = apkUrl,
+                onProgress = {},
+                onSuccess = { targetFile ->
+                    if (version.isNotBlank()) {
+                        ZinkUpdateManager.suppressVersion(appContext, version)
                     }
+                    _updateEvent.value = UpdateUiEvent.ReadyToInstall(targetFile)
+                },
+                onError = { error ->
+                    _updateEvent.value = UpdateUiEvent.Error(error)
                 }
-            }
+            )
         }
     }
 }
+
+
 
 @Composable
 fun ZinkUpdateDialog(

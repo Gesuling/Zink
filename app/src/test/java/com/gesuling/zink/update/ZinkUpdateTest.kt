@@ -32,4 +32,24 @@ class ZinkUpdateTest {
         val titleMajor = ZinkUpdateManager.formatNotificationTitle("v2.0.0")
         org.junit.Assert.assertEquals("ZINK v2.0.0 Available", titleMajor)
     }
+
+    @Test
+    fun testNotificationActionConstants() {
+        org.junit.Assert.assertEquals("ACTION_UPDATE", ZinkUpdateManager.ACTION_UPDATE)
+        org.junit.Assert.assertEquals("ACTION_LATER", ZinkUpdateManager.ACTION_LATER)
+        org.junit.Assert.assertEquals(1001, ZinkUpdateManager.NOTIFICATION_ID)
+    }
+
+    @Test
+    fun testUpdateUiEventAndViewModelState() {
+        val viewModel = ZinkUpdateViewModel()
+        org.junit.Assert.assertNull(viewModel.updateEvent.value)
+
+        val file = File("/tmp/test.apk")
+        val readyEvent = UpdateUiEvent.ReadyToInstall(file)
+        org.junit.Assert.assertEquals(file, readyEvent.file)
+
+        val errorEvent = UpdateUiEvent.Error("HTTP 404")
+        org.junit.Assert.assertEquals("HTTP 404", errorEvent.message)
+    }
 }
