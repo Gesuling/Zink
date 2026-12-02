@@ -1,20 +1,28 @@
 package com.gesuling.zink
 
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.gesuling.zink.update.UpdateUiEvent
 import com.gesuling.zink.update.ZinkUpdateManager
+import com.gesuling.zink.update.ZinkUpdateViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -62,7 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.gesuling.zink.ui.anim.glowingBorderOnPress
 import com.gesuling.zink.ui.anim.pressScale
 import com.gesuling.zink.ui.icons.IconsScreen
-import com.gesuling.zink.ui.icons.sampleIconsList
+import com.gesuling.zink.ui.icons.RemoteIconRepository
 import com.gesuling.zink.ui.requests.RequestsScreen
 import com.gesuling.zink.ui.requests.RequestsSelectionManager
 import com.gesuling.zink.ui.settings.SettingsScreen
@@ -79,9 +87,61 @@ private val Silver = Color(0xFFE0E0E0)
 private val Muted = Color(0xFF888888)
 
 class MainActivity : ComponentActivity() {
+    private val updateViewModel: ZinkUpdateViewModel by viewModels()
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    fun handleNotificationIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == ZinkUpdateManager.ACTION_LATER || action == ZinkUpdateManager.ACTION_UPDATE) {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.cancel(ZinkUpdateManager.NOTIFICATION_ID)
+
+            val version = intent.getStringExtra("version") ?: ""
+
+            if (action == ZinkUpdateManager.ACTION_LATER) {
+                if (!version.isNullOrBlank()) {
+                    ZinkUpdateManager.suppressVersion(this, version)
+                }
+            } else if (action == ZinkUpdateManager.ACTION_UPDATE) {
+                val urlString = intent.getStringExtra("apk_url") ?: ""
+                updateViewModel.startUpdateDownload(applicationContext, urlString, version)
+            }
+
+            intent.action = null
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        FavouritesManager.restore(this, sampleWallpapers.mapTo(mutableSetOf()) { it.id })
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                updateViewModel.updateEvent.collect { event ->
+                    when (event) {
+                        is UpdateUiEvent.ReadyToInstall -> {
+                            ZinkUpdateManager.installApk(this@MainActivity, event.file) { error ->
+                                Toast.makeText(this@MainActivity, "Install error: $error", Toast.LENGTH_LONG).show()
+                            }
+                            updateViewModel.clearEvent()
+                        }
+                        is UpdateUiEvent.Error -> {
+                            Toast.makeText(this@MainActivity, "Update failed: ${event.message}", Toast.LENGTH_LONG).show()
+                            updateViewModel.clearEvent()
+                        }
+                        null -> {}
+                    }
+                }
+            }
+        }
+
+        handleNotificationIntent(intent)
+
+        FavouritesManager.restore(this)
         RequestsSelectionManager.restore(this)
         ApplyStateManager.restore(this)
         IconsStateManager.restore(this)
@@ -147,11 +207,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-    }
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -163,12 +218,31 @@ fun ZinkHomeScreen(
     onTitleFontChange: (TitleFontOption) -> Unit
 ) {
     val context = LocalContext.current
+    var allIconCount by remember {
+        mutableIntStateOf(RemoteIconRepository.readAll(context).size)
+    }
+
+    LaunchedEffect(context) {
+        runCatching { RemoteIconRepository.sync(context) }
+            .onSuccess { allIconCount = it.size }
+            .onFailure {
+                android.util.Log.w("ZinkHomeScreen", "Icon catalogue sync failed; using cached count", it)
+            }
+    }
     val activity = context as? android.app.Activity
     val initialTab = activity?.intent?.getIntExtra("target_tab", 0)?.coerceIn(0, 4) ?: 0
     var selectedTab by remember { mutableIntStateOf(initialTab) }
     var isSettingsOpen by remember { mutableStateOf(false) }
+    var isWallpaperPreviewOpen by remember { mutableStateOf(false) }
     var headerArtwork by remember { mutableStateOf(ZinkPreferences.getHeaderArtwork(context)) }
     var launcherRefreshVersion by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 2) {
+            isWallpaperPreviewOpen = false
+        }
+    }
+
     val lifecycleOwner = context as? LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -249,7 +323,11 @@ fun ZinkHomeScreen(
                                     IconsScreen()
                                 }
                                 2 -> {
-                                    WallpapersScreen()
+                                    WallpapersScreen(
+                                        onPreviewStateChange = { isPreviewOpen ->
+                                            isWallpaperPreviewOpen = isPreviewOpen
+                                        }
+                                    )
                                 }
                                 3 -> {
                                     ApplyScreen(launcherRefreshVersion)
@@ -321,7 +399,7 @@ fun ZinkHomeScreen(
                                         ) {
                                             SummaryCard(
                                                 "ICONS",
-                                                "${sampleIconsList.size}",
+                                                "${allIconCount}",
                                                 Modifier
                                                     .weight(1f)
                                                     .pressScale { selectedTab = 1 }
@@ -338,7 +416,10 @@ fun ZinkHomeScreen(
                                                 "${FavouritesManager.favoritedIds.size}",
                                                 Modifier
                                                     .weight(1f)
-                                                    .pressScale { selectedTab = 2 }
+                                                    .pressScale {
+                                                        WallpapersStateManager.setShowFavoritesOnly(context, true)
+                                                        selectedTab = 2
+                                                    }
                                             )
                                         }
 
@@ -358,7 +439,7 @@ fun ZinkHomeScreen(
 
                                         // Entry Point 2: Settings & Preferences row below Your Favourites in Explore section
                                         listOf(
-                                            Triple("Icon Collection", "Explore ${sampleIconsList.size} silver-dark icons", 1),
+                                            Triple("Icon Collection", "Explore ${allIconCount} silver-dark icons", 1),
                                             Triple("Wallpapers", "Explore ${sampleWallpapers.size} dark visual experiences", 2),
                                             Triple("Apply Icon Pack", "Launcher compatibility & setup guide", 3),
                                             Triple("Settings & Preferences", "Configure pack system, theme & launcher", 99)
@@ -403,61 +484,63 @@ fun ZinkHomeScreen(
                             }
                         }
 
-                        // Subtle Silver Settings Gear Icon over banner artwork with SharedElement transition
-                        Box(
-                            modifier = Modifier
-                                .statusBarsPadding()
-                                .padding(top = 8.dp, end = 16.dp)
-                                .align(Alignment.TopEnd)
-                                .size(48.dp)
-                                .let { modifier ->
-                                    with(sharedTransitionScope) {
-                                        modifier.sharedElement(
-                                            sharedContentState = rememberSharedContentState(key = "settings_gear_button"),
-                                            animatedVisibilityScope = animatedVisibilityScope
-                                        )
+                        if (!isWallpaperPreviewOpen) {
+                            // Subtle Silver Settings Gear Icon over banner artwork with SharedElement transition
+                            Box(
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .padding(top = 8.dp, end = 16.dp)
+                                    .align(Alignment.TopEnd)
+                                    .size(48.dp)
+                                    .let { modifier ->
+                                        with(sharedTransitionScope) {
+                                            modifier.sharedElement(
+                                                sharedContentState = rememberSharedContentState(key = "settings_gear_button"),
+                                                animatedVisibilityScope = animatedVisibilityScope
+                                            )
+                                        }
                                     }
+                                    .clip(CircleShape)
+                                    .background(Color(0x22FFFFFF))
+                                    .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
+                                    .pressScale { isSettingsOpen = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedContent(
+                                    targetState = isSettingsOpen,
+                                    transitionSpec = {
+                                        fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(150))
+                                    },
+                                    label = "gear_icon_anim"
+                                ) { isOpen ->
+                                    val rotation by animateFloatAsState(
+                                        targetValue = if (isOpen) 0f else -180f,
+                                        animationSpec = tween(300),
+                                        label = "icon_rotation"
+                                    )
+                                    Icon(
+                                        imageVector = if (isOpen) Icons.AutoMirrored.Filled.ArrowBack else Icons.Outlined.Settings,
+                                        contentDescription = if (isOpen) "Back" else "Settings",
+                                        tint = Silver,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .rotate(rotation)
+                                    )
                                 }
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
-                                .pressScale { isSettingsOpen = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedContent(
-                                targetState = isSettingsOpen,
-                                transitionSpec = {
-                                    fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(150))
-                                },
-                                label = "gear_icon_anim"
-                            ) { isOpen ->
-                                val rotation by animateFloatAsState(
-                                    targetValue = if (isOpen) 0f else -180f,
-                                    animationSpec = tween(300),
-                                    label = "icon_rotation"
-                                )
-                                Icon(
-                                    imageVector = if (isOpen) Icons.AutoMirrored.Filled.ArrowBack else Icons.Outlined.Settings,
-                                    contentDescription = if (isOpen) "Back" else "Settings",
-                                    tint = Silver,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .rotate(rotation)
-                                )
                             }
-                        }
 
-                        GlassmorphicBottomNavigation(
-                            tabs = tabs,
-                            tabIcons = tabIcons,
-                            selectedIndex = selectedTab,
-                            onTabSelected = { selectedTab = it },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 24.dp, vertical = 12.dp)
-                        )
+                            GlassmorphicBottomNavigation(
+                                tabs = tabs,
+                                tabIcons = tabIcons,
+                                selectedIndex = selectedTab,
+                                onTabSelected = { selectedTab = it },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -6,7 +6,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,16 +18,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gesuling.zink.ui.anim.pressScale
@@ -38,9 +41,26 @@ import com.gesuling.zink.ui.theme.TitleFontOption
 import com.gesuling.zink.ui.wallpapers.WallpaperBitmapCache
 import com.gesuling.zink.ui.wallpapers.WallpaperDownloadQuality
 import com.gesuling.zink.ui.wallpapers.WallpaperQualityPreferences
+import kotlinx.coroutines.delay
 
 private val Silver = Color(0xFFE0E0E0)
 private val Muted = Color(0xFF888888)
+
+class SingleToastManager(private val context: Context) {
+    private var currentToast: Toast? = null
+
+    fun showToast(message: String, duration: Int = Toast.LENGTH_SHORT) {
+        currentToast?.cancel()
+        val newToast = Toast.makeText(context, message, duration)
+        currentToast = newToast
+        newToast.show()
+    }
+
+    fun cancelActive() {
+        currentToast?.cancel()
+        currentToast = null
+    }
+}
 
 object ZinkCacheManager {
     fun clearCaches(context: Context): CacheClearResult {
@@ -92,6 +112,135 @@ private fun currentDefaultLauncherSummary(context: Context): String {
     return "Apply ZINK icons to $label."
 }
 
+@Composable
+fun AnimatedSelectionChip(
+    text: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFF282830) else Color(0x11FFFFFF),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chip_bg_color"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chip_border_color"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) Color.White else Muted,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chip_text_color"
+    )
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(backgroundColor)
+            .border(
+                width = 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .pressScale(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = 12.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
+fun AnimatedTrashCan(
+    isAnimating: Boolean,
+    modifier: Modifier = Modifier,
+    tint: Color = Silver
+) {
+    val targetAngle = if (isAnimating) -35f else 0f
+    val lidRotation by animateFloatAsState(
+        targetValue = targetAngle,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "trash_lid_rotation"
+    )
+
+    Canvas(
+        modifier = modifier.size(20.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+
+        // 1. Trash Can Body
+        val bodyPath = Path()
+        bodyPath.moveTo(w * 0.22f, h * 0.38f)
+        bodyPath.lineTo(w * 0.26f, h * 0.84f)
+        bodyPath.quadraticTo(w * 0.27f, h * 0.90f, w * 0.33f, h * 0.90f)
+        bodyPath.lineTo(w * 0.67f, h * 0.90f)
+        bodyPath.quadraticTo(w * 0.73f, h * 0.90f, w * 0.74f, h * 0.84f)
+        bodyPath.lineTo(w * 0.78f, h * 0.38f)
+        bodyPath.close()
+
+        drawPath(
+            path = bodyPath,
+            color = tint,
+            style = Stroke(width = w * 0.08f, cap = StrokeCap.Round)
+        )
+
+        // Inner vertical rib lines
+        drawLine(
+            color = tint.copy(alpha = 0.6f),
+            start = Offset(w * 0.42f, h * 0.48f),
+            end = Offset(w * 0.42f, h * 0.78f),
+            strokeWidth = w * 0.06f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint.copy(alpha = 0.6f),
+            start = Offset(w * 0.58f, h * 0.48f),
+            end = Offset(w * 0.58f, h * 0.78f),
+            strokeWidth = w * 0.06f,
+            cap = StrokeCap.Round
+        )
+
+        // 2. Trash Can Lid with rotation around left hinge
+        withTransform({
+            rotate(
+                degrees = lidRotation,
+                pivot = Offset(w * 0.18f, h * 0.32f)
+            )
+        }) {
+            // Lid bar
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.12f, h * 0.32f),
+                end = Offset(w * 0.88f, h * 0.32f),
+                strokeWidth = w * 0.09f,
+                cap = StrokeCap.Round
+            )
+            // Handle
+            val handlePath = Path()
+            handlePath.moveTo(w * 0.38f, h * 0.32f)
+            handlePath.lineTo(w * 0.38f, h * 0.20f)
+            handlePath.lineTo(w * 0.62f, h * 0.20f)
+            handlePath.lineTo(w * 0.62f, h * 0.32f)
+            drawPath(
+                path = handlePath,
+                color = tint,
+                style = Stroke(width = w * 0.08f, cap = StrokeCap.Round)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun SettingsScreen(
@@ -111,6 +260,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val colors = LocalZinkColors.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    val toastManager = remember(context) { SingleToastManager(context) }
+    DisposableEffect(Unit) {
+        onDispose {
+            toastManager.cancelActive()
+        }
+    }
+
     var currentLauncherSummary by remember(context) {
         mutableStateOf(currentDefaultLauncherSummary(context))
     }
@@ -120,6 +277,14 @@ fun SettingsScreen(
 
     var wallpaperQuality by remember {
         mutableStateOf(WallpaperQualityPreferences.get(context))
+    }
+
+    var isTrashAnimating by remember { mutableStateOf(false) }
+    LaunchedEffect(isTrashAnimating) {
+        if (isTrashAnimating) {
+            delay(450)
+            isTrashAnimating = false
+        }
     }
 
     var showChangelog by remember { mutableStateOf(false) }
@@ -223,28 +388,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf("Frieren", "Obsidian", "Nocturne").forEach { style ->
-                                val isSelected = headerArtwork == style
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isSelected) Color(0xFF282830) else Color(0x11FFFFFF))
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable { onHeaderArtworkChange(style) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = style,
-                                        color = if (isSelected) Color.White else Muted,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
+                                AnimatedSelectionChip(
+                                    text = style,
+                                    isSelected = headerArtwork == style,
+                                    onClick = { onHeaderArtworkChange(style) },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -264,28 +413,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             TitleFontOption.entries.forEach { option ->
-                                val isSelected = titleFontOption == option
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isSelected) Color(0xFF282830) else Color(0x11FFFFFF))
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable { onTitleFontChange(option) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = option.label,
-                                        color = if (isSelected) Color.White else Muted,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
+                                AnimatedSelectionChip(
+                                    text = option.label,
+                                    isSelected = titleFontOption == option,
+                                    onClick = { onTitleFontChange(option) },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -324,7 +457,16 @@ fun SettingsScreen(
                         title = "Wallpaper Download Quality",
                         subtitle = "Target resolution for downloaded wallpapers",
                         trailing = {
-                            Text(wallpaperQuality.label, color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            AnimatedContent(
+                                targetState = wallpaperQuality.label,
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f))
+                                        .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f))
+                                },
+                                label = "quality_label_anim"
+                            ) { text ->
+                                Text(text, color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
                         },
                         onClick = {
                             wallpaperQuality = if (wallpaperQuality == WallpaperDownloadQuality.ORIGINAL) {
@@ -333,7 +475,7 @@ fun SettingsScreen(
                                 WallpaperDownloadQuality.ORIGINAL
                             }
                             WallpaperQualityPreferences.set(context, wallpaperQuality)
-                            Toast.makeText(context, "Wallpaper quality: ${wallpaperQuality.label}", Toast.LENGTH_SHORT).show()
+                            toastManager.showToast("Wallpaper quality: ${wallpaperQuality.label}")
                         }
                     )
 
@@ -344,30 +486,22 @@ fun SettingsScreen(
                         title = "Clear Icon Cache",
                         subtitle = "Remove cached icons to free up storage.",
                         trailing = {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Clear Cache",
-                                tint = Silver,
-                                modifier = Modifier.size(20.dp)
+                            AnimatedTrashCan(
+                                isAnimating = isTrashAnimating,
+                                tint = Silver
                             )
                         },
                         onClick = {
+                            isTrashAnimating = true
                             val result = ZinkCacheManager.clearCaches(context)
                             val ramText = formatBytes(result.ramBytes)
                             val diskText = formatBytes(result.diskBytes)
-                            if (result.totalBytes > 0) {
-                                Toast.makeText(
-                                    context,
-                                    "Cleared $ramText RAM cache and $diskText disk cache.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                            val msg = if (result.totalBytes > 0) {
+                                "Cleared $ramText RAM cache and $diskText disk cache."
                             } else {
-                                Toast.makeText(
-                                    context,
-                                    "Cache is already empty (0 KB cleared).",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                "Cache is already empty (0 KB cleared)."
                             }
+                            toastManager.showToast(msg, duration = if (result.totalBytes > 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT)
                         }
                     )
                 }
@@ -510,10 +644,12 @@ fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Silver,
-                checkedTrackColor = Color(0xFF282830),
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF33333E),
                 uncheckedThumbColor = Muted,
-                uncheckedTrackColor = Color(0xFF141418)
+                uncheckedTrackColor = Color(0x22FFFFFF),
+                uncheckedBorderColor = Color.Transparent,
+                checkedBorderColor = Color.Transparent
             )
         )
     }
@@ -543,17 +679,4 @@ fun SettingsClickableRow(
 
         trailing()
     }
-}
-
-@Preview
-@Composable
-fun SettingsScreenPreview() {
-    SettingsScreen(
-        headerArtwork = "Frieren",
-        onHeaderArtworkChange = {},
-        isPureAmoled = false,
-        onPureAmoledChange = {},
-        onBackClick = {},
-        onApplyToLauncherClick = {}
-    )
 }

@@ -114,6 +114,7 @@ class TransientStatePersistenceTest {
         ApplyStateManager.resetForTesting()
         assertEquals("", ApplyStateManager.searchQuery)
         assertEquals("All", ApplyStateManager.selectedFilter)
+        assertEquals(null, ApplyStateManager.selectedConfidenceLevel)
 
         ApplyStateManager.searchQuery = "Nova"
         ApplyStateManager.selectedFilter = "Direct Apply"
@@ -121,9 +122,10 @@ class TransientStatePersistenceTest {
         assertEquals("Nova", ApplyStateManager.searchQuery)
         assertEquals("Direct Apply", ApplyStateManager.selectedFilter)
 
-        ApplyStateManager.resetForTesting()
+        ApplyStateManager.restore()
         assertEquals("", ApplyStateManager.searchQuery)
         assertEquals("All", ApplyStateManager.selectedFilter)
+        assertEquals(null, ApplyStateManager.selectedConfidenceLevel)
     }
 
     @Test

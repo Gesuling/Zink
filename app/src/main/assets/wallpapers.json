@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "wallpapers": [
+    {
+      "id": 1,
+      "name": "Dark Astronaut",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_1.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_1.jpeg"
+    },
+    {
+      "id": 2,
+      "name": "Cat Hiding Dark Eye",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_2.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_2.jpeg"
+    },
+    {
+      "id": 3,
+      "name": "Milky Way Galaxy",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_3.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_3.jpeg"
+    },
+    {
+      "id": 4,
+      "name": "Lunar Moon Crater",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_4.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_4.jpeg"
+    },
+    {
+      "id": 5,
+      "name": "Black Panther",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_5.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_5.jpeg"
+    },
+    {
+      "id": 6,
+      "name": "Desert Night Cactus",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_6.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_6.jpeg"
+    },
+    {
+      "id": 7,
+      "name": "Ocean Wave Night",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_7.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_7.jpeg"
+    },
+    {
+      "id": 8,
+      "name": "Dark Hooded Figure",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_8.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_8.jpeg"
+    },
+    {
+      "id": 9,
+      "name": "Black Cat Eyes",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_9.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_9.jpeg"
+    },
+    {
+      "id": 10,
+      "name": "Colorful Coral Reef",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_10.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_10.jpeg"
+    },
+    {
+      "id": 11,
+      "name": "Dark Cave Explorer",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_11.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_11.jpg"
+    },
+    {
+      "id": 12,
+      "name": "Forest Light Beams",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_12.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_12.jpg"
+    },
+    {
+      "id": 13,
+      "name": "Floating Island",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_13.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_13.jpeg"
+    },
+    {
+      "id": 14,
+      "name": "Aurora Gradient Sky",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_14.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_14.jpeg"
+    },
+    {
+      "id": 15,
+      "name": "Golden Eiffel Tower",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_15.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_15.jpeg"
+    },
+    {
+      "id": 16,
+      "name": "Night Mountain Road",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_16.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_16.jpeg"
+    },
+    {
+      "id": 17,
+      "name": "Snowy Mountain Night",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_17.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_17.jpeg"
+    },
+    {
+      "id": 18,
+      "name": "Orange Sports Car",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_18.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_18.jpeg"
+    },
+    {
+      "id": 19,
+      "name": "Dark Line Abstract",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_19.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_19.jpeg"
+    },
+    {
+      "id": 22,
+      "name": "Keyboard RGB Glow",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_22.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_22.jpeg"
+    },
+    {
+      "id": 23,
+      "name": "Sunflower Dark",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_23.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_23.jpeg"
+    },
+    {
+      "id": 24,
+      "name": "Deer Night Forest",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_24.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_24.jpeg"
+    },
+    {
+      "id": 25,
+      "name": "Potted Flowers",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_25.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_25.jpeg"
+    },
+    {
+      "id": 26,
+      "name": "Earth From Space Dark",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_26.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_26.jpeg"
+    },
+    {
+      "id": 27,
+      "name": "Earth From Space Blue",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_27.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_27.jpeg"
+    },
+    {
+      "id": 28,
+      "name": "Green Leaf Drops",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_28.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_28.jpeg"
+    },
+    {
+      "id": 29,
+      "name": "Mario Piranha Plant",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_29.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_29.jpeg"
+    },
+    {
+      "id": 30,
+      "name": "Monochrome Mountain Range",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_30.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_30.jpg"
+    },
+    {
+      "id": 31,
+      "name": "Retro Aperture Landscape",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_31.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_31.jpg"
+    },
+    {
+      "id": 32,
+      "name": "Swimming Cat",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_32.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_32.jpg"
+    },
+    {
+      "id": 33,
+      "name": "Star Destroyer XWing",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_33.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_33.jpg"
+    },
+    {
+      "id": 34,
+      "name": "Spiderman City",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_34.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_34.jpg"
+    },
+    {
+      "id": 35,
+      "name": "Retro Gameboy",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_35.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_35.webp"
+    },
+    {
+      "id": 36,
+      "name": "Colored Pencils",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_36.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_36.webp"
+    },
+    {
+      "id": 37,
+      "name": "Cherry Blossom",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_37.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_37.webp"
+    },
+    {
+      "id": 38,
+      "name": "Red Corvette",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_38.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_38.webp"
+    },
+    {
+      "id": 39,
+      "name": "Blue Skyscraper",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_39.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_39.webp"
+    },
+    {
+      "id": 40,
+      "name": "Nothing Schematic",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_40.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_40.png"
+    },
+    {
+      "id": 41,
+      "name": "Geometric Noise",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_41.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_41.jpg"
+    },
+    {
+      "id": 42,
+      "name": "Nothing Tech Glyph",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_42.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_42.jpg"
+    },
+    {
+      "id": 43,
+      "name": "White Calla Lily",
+      "thumbUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/thumbs/thumb_zink_wallpaper_43.jpg",
+      "fullUrl": "https://raw.githubusercontent.com/Gesuling/zink-icon-assets/main/wallpapers/full/zink_wallpaper_43.jpg"
+    }
+  ]
+}

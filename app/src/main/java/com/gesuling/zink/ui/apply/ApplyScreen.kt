@@ -11,6 +11,7 @@ import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -230,58 +231,31 @@ enum class SortOption(val label: String) {
 
 object ApplyStateManager {
     private const val PREFS_NAME = "zink_apply_prefs"
-    private const val KEY_SEARCH_QUERY = "search_query"
-    private const val KEY_SELECTED_FILTER = "selected_filter"
-    private const val KEY_SELECTED_CONFIDENCE = "selected_confidence"
-    private const val KEY_SORT_OPTION = "sort_option"
 
     var searchQuery by mutableStateOf("")
     var selectedFilter by mutableStateOf("All")
     var selectedConfidenceLevel by mutableStateOf<ConfidenceLevel?>(null)
     var sortOption by mutableStateOf(SortOption.DEFAULT)
 
-    fun restore(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        searchQuery = prefs.getString(KEY_SEARCH_QUERY, "") ?: ""
-        selectedFilter = prefs.getString(KEY_SELECTED_FILTER, "All") ?: "All"
-        selectedConfidenceLevel = prefs.getString(KEY_SELECTED_CONFIDENCE, null)?.let { name ->
-            runCatching { ConfidenceLevel.valueOf(name) }.getOrNull()
-        }
-        sortOption = prefs.getString(KEY_SORT_OPTION, null)?.let { name ->
-            runCatching { SortOption.valueOf(name) }.getOrNull()
-        } ?: SortOption.DEFAULT
+    fun restore(context: Context? = null) {
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
+        resetForTesting()
     }
 
-    fun setSearchQuery(context: Context, query: String) {
+    fun setSearchQuery(context: Context?, query: String) {
         searchQuery = query
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SEARCH_QUERY, query)
-            .apply()
     }
 
-    fun setSelectedFilter(context: Context, filter: String) {
+    fun setSelectedFilter(context: Context?, filter: String) {
         selectedFilter = filter
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SELECTED_FILTER, filter)
-            .apply()
     }
 
-    fun toggleConfidenceLevel(context: Context, level: ConfidenceLevel) {
+    fun toggleConfidenceLevel(context: Context?, level: ConfidenceLevel) {
         selectedConfidenceLevel = if (selectedConfidenceLevel == level) null else level
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SELECTED_CONFIDENCE, selectedConfidenceLevel?.name)
-            .apply()
     }
 
-    fun setSortOption(context: Context, option: SortOption) {
+    fun setSortOption(context: Context?, option: SortOption) {
         sortOption = option
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SORT_OPTION, option.name)
-            .apply()
     }
 
     fun resetForTesting() {
@@ -489,21 +463,32 @@ fun ApplyScreen(launcherRefreshVersion: Int = 0) {
             ) {
                 items(FilterOptions) { filter ->
                     val isSelected = selectedFilter == filter
+                    val bgColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f),
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        label = "filter_bg"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        label = "filter_border"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) Silver else Muted,
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        label = "filter_text"
+                    )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
-                            .border(
-                                width = 1.dp,
-                                color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { ApplyStateManager.setSelectedFilter(context, filter) }
+                            .background(bgColor)
+                            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(12.dp))
+                            .pressScale(onClick = { ApplyStateManager.setSelectedFilter(context, filter) })
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = filter,
-                            color = if (isSelected) Silver else Muted,
+                            color = textColor,
                             fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
                         )
@@ -640,16 +625,18 @@ fun ApplyScreen(launcherRefreshVersion: Int = 0) {
                 }
             } else {
                 filteredLaunchers.forEach { state ->
-                    LauncherDirectoryCard(
-                        state = state,
-                        onDirectApply = {
-                            LauncherRegistry.executeDirectApply(context, state)
-                        },
-                        onOpenGuide = {
-                            selectedLauncher = state
-                        }
-                    )
-                    Spacer(Modifier.height(10.dp))
+                    key(state.spec.id) {
+                        LauncherDirectoryCard(
+                            state = state,
+                            onDirectApply = {
+                                LauncherRegistry.executeDirectApply(context, state)
+                            },
+                            onOpenGuide = {
+                                selectedLauncher = state
+                            }
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
                 }
             }
             }
@@ -704,17 +691,33 @@ private fun LauncherConfidenceBadgesRow(
                 else -> selectedConfidence == level
             }
 
+            val badgeBg by animateColorAsState(
+                targetValue = if (isSelected) badgeColor else badgeColor.copy(alpha = 0.10f),
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "badge_bg"
+            )
+            val badgeBorder by animateColorAsState(
+                targetValue = badgeColor.copy(alpha = if (isSelected) 0.8f else 0.22f),
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "badge_border"
+            )
+            val badgeTextCol by animateColorAsState(
+                targetValue = if (isSelected) Color.Black else badgeColor,
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "badge_text"
+            )
+
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (isSelected) badgeColor else badgeColor.copy(alpha = 0.10f))
-                    .border(1.dp, badgeColor.copy(alpha = if (isSelected) 0.8f else 0.22f), RoundedCornerShape(6.dp))
-                    .clickable { onToggleConfidence(level) }
+                    .background(badgeBg)
+                    .border(1.dp, badgeBorder, RoundedCornerShape(6.dp))
+                    .pressScale(onClick = { onToggleConfidence(level) })
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = "$count ${level.shortLabel.uppercase()}",
-                    color = if (isSelected) Color.Black else badgeColor,
+                    color = badgeTextCol,
                     fontSize = 9.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     letterSpacing = 0.5.sp

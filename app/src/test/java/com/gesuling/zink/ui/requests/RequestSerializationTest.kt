@@ -15,8 +15,8 @@ class RequestSerializationTest {
     )
 
     private val sampleThemed = listOf(
-        AppIconItem(1, "Icon One", "com.one.themed", "System", 0),
-        AppIconItem(2, "Icon Two", "com.two.themed", "System", 0)
+        AppIconItem(id = 1, appName = "Icon One", packageName = "com.one.themed", category = "System", imageUrl = "https://example.com/1.png"),
+        AppIconItem(id = 2, appName = "Icon Two", packageName = "com.two.themed", category = "System", imageUrl = "https://example.com/2.png")
     )
 
     @Test
