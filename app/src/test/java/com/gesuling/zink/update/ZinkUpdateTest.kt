@@ -20,4 +20,16 @@ class ZinkUpdateTest {
         assertTrue(targetFile.absolutePath.contains("updates"))
         assertTrue(targetFile.name == "zink_update.apk")
     }
+
+    @Test
+    fun testNotificationTitleFormatting() {
+        val titleWithV = ZinkUpdateManager.formatNotificationTitle("v1.0.1")
+        org.junit.Assert.assertEquals("ZINK v1.0.1 Available", titleWithV)
+
+        val titleWithoutV = ZinkUpdateManager.formatNotificationTitle("1.0.1")
+        org.junit.Assert.assertEquals("ZINK v1.0.1 Available", titleWithoutV)
+
+        val titleMajor = ZinkUpdateManager.formatNotificationTitle("v2.0.0")
+        org.junit.Assert.assertEquals("ZINK v2.0.0 Available", titleMajor)
+    }
 }

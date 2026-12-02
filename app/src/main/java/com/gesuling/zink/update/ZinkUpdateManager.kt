@@ -12,6 +12,7 @@ import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -215,12 +216,17 @@ object ZinkUpdateManager {
         }
     }
 
+    fun formatNotificationTitle(tagName: String): String {
+        val version = if (tagName.startsWith("v", ignoreCase = true)) tagName else "v$tagName"
+        return "ZINK $version Available"
+    }
+
     fun showUpdateNotification(context: Context, release: GitHubRelease) {
         createNotificationChannel(context)
 
         val updateIntent = Intent(context, UpdateActionReceiver::class.java).apply {
             action = "ACTION_UPDATE"
-            putExtra("apk_url", release.apkUrl ?: "https://github.com/Gesuling/Zink/releases")
+            putExtra("apk_url", release.apkUrl ?: "")
             putExtra("version", release.tagName)
         }
         val updatePendingIntent = PendingIntent.getBroadcast(
@@ -237,12 +243,10 @@ object ZinkUpdateManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val bodyText: CharSequence = release.body
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_mark)
-            .setContentTitle("ZINK ${release.tagName} Available")
-            .setContentText(release.body.take(100))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setContentTitle(formatNotificationTitle(release.tagName))
+            .setContentText("A new version of ZINK is available.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .addAction(R.drawable.ic_launcher_mark, "Update", updatePendingIntent)
@@ -495,16 +499,21 @@ class ZinkUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
 class UpdateActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
         when (intent.action) {
             "ACTION_LATER" -> {
-                val notificationManager =
-                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 notificationManager.cancel(1001)
             }
 
             "ACTION_UPDATE" -> {
-                val urlString = intent.getStringExtra("apk_url") ?: return
-                if (!urlString.startsWith("https://")) return
+                notificationManager.cancel(1001)
+                val urlString = intent.getStringExtra("apk_url") ?: ""
+                if (!urlString.startsWith("https://")) {
+                    Toast.makeText(context, "No valid update APK URL found", Toast.LENGTH_LONG).show()
+                    return
+                }
 
                 val pendingResult = goAsync()
 
@@ -514,7 +523,11 @@ class UpdateActionReceiver : BroadcastReceiver() {
                             context = context,
                             apkUrl = urlString,
                             onProgress = {},
-                            onError = {}
+                            onError = { error ->
+                                CoroutineScope(Dispatchers.Main).launch {
+                                    Toast.makeText(context, "Update failed: $error", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         )
                     } finally {
                         pendingResult.finish()
